@@ -114,6 +114,32 @@ describe('OBL Support', () => {
     expect(event.action).toBe(':home');
   });
 
+  test('should map DELETE_WORD to :backspace', () => {
+    const entries = [
+      {
+        id: '1',
+        source: 'OBL',
+        // Deliberately not the action token: the export must come from the
+        // intent mapping below, not from falling back to entry content.
+        content: 'delete-word-entry',
+        occurrences: [
+          {
+            timestamp: new Date('2023-01-01T12:00:00Z'),
+            intent: AACSemanticIntent.DELETE_WORD,
+            category: AACSemanticCategory.TEXT_EDITING,
+            type: 'action' as const,
+          },
+        ],
+      },
+    ];
+
+    const obl = OblUtil.fromHistoryEntries(entries as any, 'user1');
+    const event = obl.sessions[0].events[0] as any;
+
+    expect(event.type).toBe('action');
+    expect(event.action).toBe(':backspace');
+  });
+
   test('should anonymize data correctly', () => {
     const obl = JSON.parse(JSON.stringify(sampleOBL)) as any;
     obl.user_name = 'Will Wade';
