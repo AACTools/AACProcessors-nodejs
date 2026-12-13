@@ -114,6 +114,33 @@ describe('OBL Support', () => {
     expect(event.action).toBe(':home');
   });
 
+  test('should prefer a recorded action destination over boardId', () => {
+    const entries = [
+      {
+        id: '1',
+        source: 'OBL',
+        content: 'drinks',
+        occurrences: [
+          {
+            timestamp: new Date('2023-01-01T12:00:00Z'),
+            intent: AACSemanticIntent.NAVIGATE_TO,
+            category: AACSemanticCategory.NAVIGATION,
+            type: 'action' as const,
+            boardId: 'source-board',
+            actions: [{ action: ':open_board', destination_board_id: 'target-board' }],
+          },
+        ],
+      },
+    ];
+
+    const obl = OblUtil.fromHistoryEntries(entries as any, 'user1');
+    const event = obl.sessions[0].events[0] as any;
+
+    expect(event.type).toBe('action');
+    expect(event.action).toBe(':open_board');
+    expect(event.destination_board_id).toBe('target-board');
+  });
+
   test('should anonymize data correctly', () => {
     const obl = JSON.parse(JSON.stringify(sampleOBL)) as any;
     obl.user_name = 'Will Wade';
