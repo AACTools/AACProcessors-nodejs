@@ -174,10 +174,13 @@ export class OblUtil {
             text: entry.content,
           } as OblUtteranceEvent);
         } else if (oblType === 'action') {
+          const actionDestination = occ.actions?.find(
+            (a) => a?.destination_board_id
+          )?.destination_board_id;
           events.push({
             ...common,
             action: actionStr || entry.content,
-            destination_board_id: occ.boardId || undefined,
+            destination_board_id: actionDestination || occ.boardId || undefined,
             text: intent === (AACSemanticIntent.SPEAK_TEXT as string) ? entry.content : undefined,
           } as OblActionEvent);
         } else if (oblType === 'note') {
