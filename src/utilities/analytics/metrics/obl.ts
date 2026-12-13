@@ -138,7 +138,12 @@ export class OblUtil {
         } else if (intent === (AACSemanticIntent.GO_BACK as string)) {
           oblType = 'action';
           actionStr = ':back';
-        } else if (intent === (AACSemanticIntent.DELETE_CHARACTER as string)) {
+        } else if (
+          intent === (AACSemanticIntent.DELETE_CHARACTER as string) ||
+          intent === (AACSemanticIntent.DELETE_WORD as string)
+        ) {
+          // Both deleting a single character and deleting the last word are
+          // the OBL :backspace action (remove the last sentence-box entry).
           oblType = 'action';
           actionStr = ':backspace';
         } else if (
