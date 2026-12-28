@@ -1,5 +1,6 @@
 import { Validation } from '../src/index';
 import path from 'path';
+import JSZip from 'jszip';
 
 // Destructure for convenience
 const { ObfValidator, GridsetValidator, SnapValidator, TouchChatValidator } = Validation;
@@ -251,6 +252,18 @@ describe('Validation System', () => {
       expect(result.results.some((check) => check.type === 'sub_archive' && check.valid)).toBe(
         true
       );
+    });
+
+    it('reports a clean error when a .sub.zip embedded .sps is not SQLite', async () => {
+      const zip = new JSZip();
+      zip.file('backup/not-a-db.sps', 'not a sqlite database');
+      const content = await zip.generateAsync({ type: 'uint8array' });
+
+      const result = await new SnapValidator().validate(content, 'backup.sub.zip', content.length);
+      const subArchiveCheck = result.results.find((check) => check.type === 'sub_archive');
+
+      expect(result.valid).toBe(false);
+      expect(subArchiveCheck?.error).toBe('Snap .sps entry is not a valid SQLite database');
     });
   });
 

@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 import JSZip from 'jszip';
 import { BaseValidator } from './baseValidator';
-import { ValidationOptions, ValidationResult } from './validationTypes';
+import { ValidationError, ValidationOptions, ValidationResult } from './validationTypes';
 import { defaultFileAdapter, FileAdapter, getBasename, toUint8Array } from '../utils/io';
 import {
   closeSqliteDatabase,
@@ -131,6 +131,9 @@ export class SnapValidator extends BaseValidator {
         }
         await this.validateSqliteStructure(bytes, entry.name);
       } catch (e: any) {
+        if (e instanceof ValidationError) {
+          throw e;
+        }
         this.err(`Failed to read .sps entry from Snap backup: ${e.message}`, true);
       }
     });
