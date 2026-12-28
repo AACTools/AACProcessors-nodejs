@@ -62,6 +62,20 @@ describe('entrypoint exports', () => {
     expect(() => nodeEntry.getProcessor('plain.zip')).toThrow();
   });
 
+  it('exports SQLite adapter helpers from both entrypoints', () => {
+    for (const entry of [nodeEntry, browserEntry]) {
+      expect(entry.defaultSqliteAdapter).toBeDefined();
+      expect(entry.defaultFileAdapter).toBeDefined();
+      expect(typeof entry.openSqliteDatabase).toBe('function');
+      expect(typeof entry.closeSqliteDatabase).toBe('function');
+      expect(typeof entry.withSqliteTransaction).toBe('function');
+      expect(typeof entry.sqliteAll).toBe('function');
+      expect(typeof entry.sqliteGet).toBe('function');
+      expect(typeof entry.sqliteRun).toBe('function');
+      expect(typeof entry.sqliteExec).toBe('function');
+    }
+  });
+
   it('routes Snap .sub and .sub.zip archives with processor options', () => {
     expect(nodeEntry.getProcessor('example.sub.zip')).toBeInstanceOf(SnapProcessor);
     expect(browserEntry.getProcessor('example.sub.zip')).toBeInstanceOf(SnapProcessor);

@@ -257,8 +257,8 @@ export async function listSnapUsers(
 /**
  * List Grid 3 users on the current machine.
  */
-export async function listGrid3Users(): Promise<Grid3UserPath[]> {
-  return await findGrid3Users();
+export async function listGrid3Users(fileAdapter?: FileAdapter): Promise<Grid3UserPath[]> {
+  return await findGrid3Users(fileAdapter);
 }
 
 /**

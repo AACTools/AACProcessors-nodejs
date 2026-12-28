@@ -22,12 +22,17 @@ export {
   openSqliteDatabase,
   closeSqliteDatabase,
   withSqliteTransaction,
+  sqliteAll,
+  sqliteGet,
+  sqliteRun,
+  sqliteExec,
   type SqliteAdapter,
   type SqliteAdapterOpenOptions,
   type SqliteDatabaseAdapter,
   type SqliteStatementAdapter,
   type SqliteOpenOptions,
   type SqliteOpenResult,
+  type SqliteMaybePromise,
 } from './utils/sqlite';
 export {
   defaultFileAdapter,

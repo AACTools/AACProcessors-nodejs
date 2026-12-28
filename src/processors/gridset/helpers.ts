@@ -323,8 +323,10 @@ export async function findGrid3HistoryDatabases(fileAdapter?: FileAdapter): Prom
 /**
  * Get Grid 3 users (alias of findGrid3UserPaths for clarity)
  */
-export async function findGrid3Users(): Promise<Grid3UserPath[]> {
-  return await findGrid3UserPaths();
+export async function findGrid3Users(
+  fileAdapter: FileAdapter = defaultFileAdapter
+): Promise<Grid3UserPath[]> {
+  return await findGrid3UserPaths(fileAdapter);
 }
 
 /**

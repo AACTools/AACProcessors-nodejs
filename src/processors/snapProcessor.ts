@@ -1981,7 +1981,7 @@ class SnapProcessor extends BaseProcessor {
    * @param filePath - Path to the Snap file
    * @returns Promise resolving to available PageLayouts with their dimensions
    */
-  async getAvailablePageLayouts(filePath: string | Buffer): Promise<PageLayoutInfo[]> {
+  async getAvailablePageLayouts(filePath: ProcessorInput): Promise<PageLayoutInfo[]> {
     if (!isNodeRuntime()) {
       throw new Error('getAvailablePageLayouts is only supported in Node.js environments.');
     }

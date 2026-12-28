@@ -16,7 +16,11 @@ type XMLParser = typeof import('fast-xml-parser').XMLParser;
 
 // --- Base Classes ---
 export abstract class SymbolExtractor {
-  abstract getSymbolReferences(filePath: string, sqliteAdapter?: SqliteAdapter): Promise<string[]>;
+  abstract getSymbolReferences(
+    filePath: string,
+    fileAdapter?: FileAdapter,
+    sqliteAdapter?: SqliteAdapter
+  ): Promise<string[]>;
 }
 
 export abstract class SymbolResolver {
@@ -44,11 +48,12 @@ export abstract class SymbolResolver {
 export class SnapSymbolExtractor extends SymbolExtractor {
   async getSymbolReferences(
     filePath: string,
+    fileAdapter: FileAdapter = defaultFileAdapter,
     sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
   ): Promise<string[]> {
     let result: SqliteOpenResult | null = null;
     try {
-      result = await openSqliteDatabase(filePath, { readonly: true, sqliteAdapter });
+      result = await openSqliteDatabase(filePath, { readonly: true, fileAdapter, sqliteAdapter });
       const rows = await sqliteAll<{ LibrarySymbolId: number }>(
         result.db,
         'SELECT DISTINCT LibrarySymbolId FROM Button WHERE LibrarySymbolId IS NOT NULL'
