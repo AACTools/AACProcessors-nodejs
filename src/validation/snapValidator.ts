@@ -44,16 +44,19 @@ export class SnapValidator extends BaseValidator {
   // eslint-disable-next-line @typescript-eslint/require-await
   static async identifyFormat(content: any, filename: string): Promise<boolean> {
     const name = filename.toLowerCase();
-    if (name.endsWith('.spb') || name.endsWith('.sps')) {
+    if (/\.(?:spb|sps|sub\.zip|sub)$/i.test(name)) {
       return true;
     }
 
-    // Try to parse as ZIP and check for Snap structure
+    // Try to parse as ZIP and check for Snap structure or embedded .sps backup
     try {
       const zip = await JSZip.loadAsync(toUint8Array(content));
       const entries = Object.values(zip.files).filter((entry) => !entry.dir);
       return entries.some(
-        (entry) => entry.name.includes('settings') || entry.name.includes('.xml')
+        (entry) =>
+          entry.name.includes('settings') ||
+          entry.name.includes('.xml') ||
+          entry.name.toLowerCase().endsWith('.sps')
       );
     } catch {
       return false;
@@ -71,8 +74,8 @@ export class SnapValidator extends BaseValidator {
     this.reset();
 
     await this.add_check('filename', 'file extension', async () => {
-      if (!filename.match(/\.(spb|sps)$/)) {
-        this.warn('filename should end with .spb or .sps');
+      if (!/\.(?:spb|sps|sub\.zip|sub)$/i.test(filename)) {
+        this.warn('filename should end with .spb, .sps, .sub, or .sub.zip');
       }
     });
 
@@ -94,13 +97,43 @@ export class SnapValidator extends BaseValidator {
       }
     });
 
-    if (!validZip || !zip) {
+    const loadedZip = zip as JSZip | null;
+    if (!validZip || !loadedZip) {
       return this.buildResult(filename, filesize, 'snap');
     }
 
-    await this.validateSnapStructure(zip, filename);
+    const fileEntries = Object.values(loadedZip.files).filter((entry) => !entry.dir);
+    const spsEntry = fileEntries.find((entry) => entry.name.toLowerCase().endsWith('.sps'));
+    if (spsEntry) {
+      await this.validateSubArchive(spsEntry);
+      return this.buildResult(filename, filesize, 'snap');
+    }
+
+    if (/(?:^|\.)(?:sub\.zip|sub)$/i.test(filename)) {
+      await this.add_check('sub_archive', 'Snap backup contains .sps database', async () => {
+        this.err('Snap backup archive must contain a .sps database', true);
+      });
+      return this.buildResult(filename, filesize, 'snap');
+    }
+
+    await this.validateSnapStructure(loadedZip, filename);
 
     return this.buildResult(filename, filesize, 'snap');
+  }
+
+  private async validateSubArchive(entry: JSZip.JSZipObject): Promise<void> {
+    await this.add_check('sub_archive', 'Snap backup contains .sps database', async () => {
+      try {
+        const bytes = await entry.async('uint8array');
+        if (!this.isSQLiteBuffer(bytes)) {
+          this.err('Snap .sps entry is not a valid SQLite database', true);
+          return;
+        }
+        await this.validateSqliteStructure(bytes, entry.name);
+      } catch (e: any) {
+        this.err(`Failed to read .sps entry from Snap backup: ${e.message}`, true);
+      }
+    });
   }
 
   /**

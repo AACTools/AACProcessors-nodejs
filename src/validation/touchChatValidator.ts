@@ -54,7 +54,7 @@ export class TouchChatValidator extends BaseValidator {
     content: any,
     filename: string,
     fileAdapter: FileAdapter = defaultFileAdapter,
-    zipAdapter?: (input: ProcessorInput) => Promise<ZipAdapter>
+    zipAdapter?: (input?: ProcessorInput, fileAdapter?: FileAdapter) => Promise<ZipAdapter>
   ): Promise<boolean> {
     const name = filename.toLowerCase();
     if (name.endsWith('.ce')) {
@@ -64,7 +64,7 @@ export class TouchChatValidator extends BaseValidator {
     // Try to parse as ZIP and check for .c4v database
     try {
       const zip = zipAdapter
-        ? await zipAdapter(content)
+        ? await zipAdapter(content, fileAdapter)
         : await getZipAdapter(content, fileAdapter);
       const entries = zip.listFiles();
       if (entries.some((entry) => entry.toLowerCase().endsWith('.c4v'))) {
@@ -327,13 +327,13 @@ export class TouchChatValidator extends BaseValidator {
   private async tryValidateZipSqlite(
     content: Buffer | Uint8Array,
     fileAdapter: FileAdapter = defaultFileAdapter,
-    zipAdapter?: (input: ProcessorInput) => Promise<ZipAdapter>
+    zipAdapter?: (input?: ProcessorInput, fileAdapter?: FileAdapter) => Promise<ZipAdapter>
   ): Promise<boolean> {
     let usedZip = false;
     await this.add_check('zip', 'TouchChat ZIP package', async () => {
       try {
         const zip = zipAdapter
-          ? await zipAdapter(content)
+          ? await zipAdapter(content, fileAdapter)
           : await getZipAdapter(content, fileAdapter);
         const entries = zip.listFiles();
         const vocabEntry = entries.find((name) => name.toLowerCase().endsWith('.c4v'));

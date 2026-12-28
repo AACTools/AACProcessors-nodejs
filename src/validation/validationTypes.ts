@@ -69,7 +69,7 @@ export interface ValidationConfig {
   /** Adapter for opening/querying SQLite databases (optional) */
   sqliteAdapter: SqliteAdapter;
   /** Adapter for handling ZIP files (optional) */
-  zipAdapter: (input: ProcessorInput) => Promise<ZipAdapter>;
+  zipAdapter: (input?: ProcessorInput, fileAdapter?: FileAdapter) => Promise<ZipAdapter>;
 }
 export type ValidationOptions = Partial<ValidationConfig>;
 

@@ -57,7 +57,8 @@ export function getValidatorForFormat(
   format: string,
   options?: ValidationOptions
 ): BaseValidator | null {
-  switch (format.toLowerCase()) {
+  const normalizedFormat = format.toLowerCase().replace(/^\./, '');
+  switch (normalizedFormat) {
     case 'obf':
     case 'obz':
       return new ObfValidator(options);
@@ -67,6 +68,8 @@ export function getValidatorForFormat(
     case 'snap':
     case 'spb':
     case 'sps':
+    case 'sub':
+    case 'sub.zip':
       return new SnapValidator(options);
     case 'touchchat':
     case 'ce':
@@ -97,7 +100,11 @@ export function getValidatorForFile(
   filename: string,
   options?: ValidationOptions
 ): BaseValidator | null {
-  const ext = filename.toLowerCase().split('.').pop();
+  const lowerFilename = filename.toLowerCase();
+  if (/(?:^|\.)(?:sub\.zip|sub)$/i.test(lowerFilename)) {
+    return new SnapValidator(options);
+  }
+  const ext = lowerFilename.split('.').pop();
   if (!ext) return null;
 
   switch (ext) {
