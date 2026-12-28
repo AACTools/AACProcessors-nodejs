@@ -101,10 +101,8 @@ export function getValidatorForFile(
   options?: ValidationOptions
 ): BaseValidator | null {
   const lowerFilename = filename.toLowerCase();
-  if (/(?:^|\.)(?:sub\.zip|sub)$/i.test(lowerFilename)) {
-    return new SnapValidator(options);
-  }
-  const ext = lowerFilename.split('.').pop();
+  const isSubZip = lowerFilename === 'sub.zip' || lowerFilename.endsWith('.sub.zip');
+  const ext = isSubZip ? 'sub.zip' : lowerFilename.split('.').pop();
   if (!ext) return null;
 
   switch (ext) {
@@ -116,6 +114,8 @@ export function getValidatorForFile(
       return new GridsetValidator(options);
     case 'spb':
     case 'sps':
+    case 'sub.zip':
+    case 'sub':
       return new SnapValidator(options);
     case 'ce':
       return new TouchChatValidator(options);
