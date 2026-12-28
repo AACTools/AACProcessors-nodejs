@@ -2,9 +2,14 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 import JSZip from 'jszip';
 import { BaseValidator } from './baseValidator';
-import { ValidationResult } from './validationTypes';
+import { ValidationOptions, ValidationResult } from './validationTypes';
 import { defaultFileAdapter, FileAdapter, getBasename, toUint8Array } from '../utils/io';
-import { openSqliteDatabase } from '../utils/sqlite';
+import {
+  closeSqliteDatabase,
+  openSqliteDatabase,
+  SqliteAdapter,
+  SqliteOpenResult,
+} from '../utils/sqlite';
 import { parseXmlString } from '../utils/xml';
 
 /**
@@ -12,8 +17,8 @@ import { parseXmlString } from '../utils/xml';
  * Snap files are zipped packages containing XML configuration
  */
 export class SnapValidator extends BaseValidator {
-  constructor() {
-    super();
+  constructor(options?: ValidationOptions) {
+    super(options);
   }
 
   /**
@@ -21,10 +26,11 @@ export class SnapValidator extends BaseValidator {
    */
   static async validateFile(
     filePath: string,
-    fileAdapter?: FileAdapter
+    fileAdapter?: FileAdapter,
+    sqliteAdapter?: SqliteAdapter
   ): Promise<ValidationResult> {
     const { readBinaryFromInput, getFileSize } = fileAdapter ?? defaultFileAdapter;
-    const validator = new SnapValidator();
+    const validator = new SnapValidator({ fileAdapter, sqliteAdapter });
     const content = await readBinaryFromInput(filePath);
     const size = await getFileSize(filePath);
     return validator.validate(content, getBasename(filePath), size);
@@ -205,18 +211,18 @@ export class SnapValidator extends BaseValidator {
     _filename: string
   ): Promise<void> {
     await this.add_check('sqlite', 'valid SQLite database', async () => {
-      let cleanup: (() => Promise<void>) | undefined;
+      let result: SqliteOpenResult | null = null;
       try {
-        const result = await openSqliteDatabase(content, {
+        result = await openSqliteDatabase(content, {
           readonly: true,
           fileAdapter: this._options.fileAdapter,
+          sqliteAdapter: this._options.sqliteAdapter,
         });
         const db = result.db;
-        cleanup = result.cleanup;
 
-        const tableRows = db
-          .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-          .all() as Array<{ name: string }>;
+        const tableRows = (await (
+          await db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+        ).all()) as Array<{ name: string }>;
         const tables = new Set(tableRows.map((row) => row.name));
 
         const requiredTables = [
@@ -231,7 +237,9 @@ export class SnapValidator extends BaseValidator {
           this.err(`Missing required Snap tables: ${missingTables.join(', ')}`);
         }
 
-        const pageColumns = db.prepare('PRAGMA table_info(Page)').all() as Array<{ name: string }>;
+        const pageColumns = (await (await db.prepare('PRAGMA table_info(Page)')).all()) as Array<{
+          name: string;
+        }>;
         const pageColumnNames = new Set(pageColumns.map((c) => c.name));
         if (!pageColumnNames.has('UniqueId')) {
           this.err('Page table missing UniqueId column');
@@ -240,21 +248,25 @@ export class SnapValidator extends BaseValidator {
           this.err('Page table missing Name/Title columns');
         }
 
-        const buttonColumns = db.prepare('PRAGMA table_info(Button)').all() as Array<{
-          name: string;
-        }>;
+        const buttonColumns = (await (
+          await db.prepare('PRAGMA table_info(Button)')
+        ).all()) as Array<{ name: string }>;
         const buttonColumnNames = new Set(buttonColumns.map((c) => c.name));
         if (!buttonColumnNames.has('Label') && !buttonColumnNames.has('Message')) {
           this.err('Button table missing Label/Message columns');
         }
 
-        const pageCount = db.prepare('SELECT COUNT(*) as c FROM Page').get() as { c: number };
+        const pageCount = (await (await db.prepare('SELECT COUNT(*) as c FROM Page')).get()) as {
+          c: number;
+        };
         if (!pageCount || pageCount.c === 0) {
           this.warn('Snap database has no pages');
         }
 
         if (tables.has('PageSetData')) {
-          const dataCount = db.prepare('SELECT COUNT(*) as c FROM PageSetData').get() as {
+          const dataCount = (await (
+            await db.prepare('SELECT COUNT(*) as c FROM PageSetData')
+          ).get()) as {
             c: number;
           };
           if (!dataCount || dataCount.c === 0) {
@@ -264,8 +276,8 @@ export class SnapValidator extends BaseValidator {
       } catch (e: any) {
         this.err(`file is not a valid SQLite database: ${e.message}`, true);
       } finally {
-        if (cleanup) {
-          await cleanup();
+        if (result) {
+          await closeSqliteDatabase(result);
         }
       }
     });

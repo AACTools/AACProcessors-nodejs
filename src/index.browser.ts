@@ -20,6 +20,29 @@ export * from './core/baseProcessor';
 export * from './core/stringCasing';
 
 // ===================================================================
+// ADAPTERS
+// ===================================================================
+export {
+  configureSqlJs,
+  defaultSqliteAdapter,
+  openSqliteDatabase,
+  closeSqliteDatabase,
+  withSqliteTransaction,
+  type SqliteAdapter,
+  type SqliteAdapterOpenOptions,
+  type SqliteDatabaseAdapter,
+  type SqliteStatementAdapter,
+  type SqliteOpenOptions,
+  type SqliteOpenResult,
+} from './utils/sqlite';
+export {
+  defaultFileAdapter,
+  type FileAdapter,
+  type ProcessorInput,
+  type BinaryOutput,
+} from './utils/io';
+
+// ===================================================================
 // BROWSER-SAFE PROCESSORS
 // ===================================================================
 export { DotProcessor } from './processors/dotProcessor';
@@ -49,7 +72,6 @@ import { TouchChatProcessor } from './processors/touchchatProcessor';
 import { ApplePanelsProcessor } from './processors/applePanelsProcessor';
 import { AstericsGridProcessor } from './processors/astericsGridProcessor';
 import { GotalkNowProcessor } from './processors/gotalkNowProcessor';
-export { configureSqlJs } from './utils/sqlite';
 
 /**
  * Factory function to get the appropriate processor for a file extension

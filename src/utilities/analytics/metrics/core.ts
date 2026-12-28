@@ -799,7 +799,7 @@ export class MetricsCalculator {
     if (options.tdsnapLexiconPath) {
       // eslint-disable-next-line @typescript-eslint/no-var-requires
       const { TDSnapLexiconParser } = require('../morphology/tdsnapLexiconParser');
-      const parser = new TDSnapLexiconParser();
+      const parser = new TDSnapLexiconParser(undefined, options.sqliteAdapter);
       const lexiconData = await parser.parseDb(options.tdsnapLexiconPath, locale.replace('-', '_'));
       // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
       morph = MorphologyEngine.fromTDSnapLexicon(lexiconData);

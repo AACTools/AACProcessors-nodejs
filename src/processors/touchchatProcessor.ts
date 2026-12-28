@@ -27,9 +27,14 @@ import {
   type LLMLTranslationResult,
 } from '../utilities/translation/translationProcessor';
 import {
+  closeSqliteDatabase,
   openSqliteDatabase,
-  requireBetterSqlite3,
-  type SqliteDatabaseAdapter,
+  sqliteAll,
+  sqliteExec,
+  sqliteGet,
+  sqliteRun,
+  SqliteOpenResult,
+  withSqliteTransaction,
 } from '../utils/sqlite';
 import { getZipEntriesFromAdapter } from './gridset';
 import { ZipFile } from '../utils/zip';
@@ -144,8 +149,7 @@ class TouchChatProcessor extends BaseProcessor {
     const { readBinaryFromInput } = this.options.fileAdapter;
 
     // Unzip .ce file, extract the .c4v SQLite DB, and parse pages/buttons
-    let db: SqliteDatabaseAdapter | null = null;
-    let cleanup: (() => Promise<void>) | undefined;
+    let openResult: SqliteOpenResult | null = null;
 
     try {
       // Store source file path or buffer
@@ -159,12 +163,12 @@ class TouchChatProcessor extends BaseProcessor {
         throw new Error('No .c4v vocab DB found in TouchChat export');
       }
       const dbBuffer = await zip.readFile(vocabEntry);
-      const dbResult = await openSqliteDatabase(dbBuffer, {
+      openResult = await openSqliteDatabase(dbBuffer, {
         readonly: true,
         fileAdapter: this.options.fileAdapter,
+        sqliteAdapter: this.options.sqliteAdapter,
       });
-      db = dbResult.db;
-      cleanup = dbResult.cleanup;
+      const db = openResult.db;
 
       // Step 3: Create tree and load pages
       const tree = new AACTree();
@@ -172,12 +176,9 @@ class TouchChatProcessor extends BaseProcessor {
       // Set root ID to the first page ID (will be updated if we find a better root)
       let rootPageId: string | null = null;
 
-      const getTableColumns = (tableName: string): Set<string> => {
-        if (!db) return new Set();
+      const getTableColumns = async (tableName: string): Promise<Set<string>> => {
         try {
-          const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{
-            name: string;
-          }>;
+          const rows = await sqliteAll<{ name: string }>(db, `PRAGMA table_info(${tableName})`);
           return new Set(rows.map((row) => row.name));
         } catch {
           return new Set();
@@ -189,10 +190,10 @@ class TouchChatProcessor extends BaseProcessor {
       const numericToRid = new Map<number, string>();
       try {
         const mappingQuery = 'SELECT numeric_id, string_id FROM page_id_mapping';
-        const mappings = db.prepare(mappingQuery).all() as {
-          numeric_id: number;
-          string_id: string;
-        }[];
+        const mappings = await sqliteAll<{ numeric_id: number; string_id: string }>(
+          db,
+          mappingQuery
+        );
         mappings.forEach((mapping) => {
           idMappings.set(mapping.numeric_id, mapping.string_id);
         });
@@ -204,13 +205,14 @@ class TouchChatProcessor extends BaseProcessor {
       const buttonStyles = new Map<number, TouchChatButtonStyle>();
       const pageStyles = new Map<number, TouchChatPageStyle>();
       try {
-        const buttonStyleRows = db
-          .prepare('SELECT * FROM button_styles')
-          .all() as TouchChatButtonStyle[];
+        const buttonStyleRows = await sqliteAll<TouchChatButtonStyle>(
+          db,
+          'SELECT * FROM button_styles'
+        );
         buttonStyleRows.forEach((style) => {
           buttonStyles.set(style.id, style);
         });
-        const pageStyleRows = db.prepare('SELECT * FROM page_styles').all() as TouchChatPageStyle[];
+        const pageStyleRows = await sqliteAll<TouchChatPageStyle>(db, 'SELECT * FROM page_styles');
         pageStyleRows.forEach((style) => {
           pageStyles.set(style.id, style);
         });
@@ -219,7 +221,7 @@ class TouchChatProcessor extends BaseProcessor {
       }
 
       // First, load all pages and get their names from resources
-      const resourceColumns = getTableColumns('resources');
+      const resourceColumns = await getTableColumns('resources');
       const hasRid = resourceColumns.has('rid');
 
       const pageQuery = `
@@ -227,10 +229,7 @@ class TouchChatProcessor extends BaseProcessor {
         FROM pages p
         JOIN resources r ON r.id = p.resource_id
       `;
-      const pages = db.prepare(pageQuery).all() as (TouchChatPage & {
-        name: string;
-        rid?: string;
-      })[];
+      const pages = await sqliteAll<TouchChatPage & { name: string; rid?: string }>(db, pageQuery);
       pages.forEach((pageRow) => {
         // Use resource RID (UUID) if available, otherwise mapped string ID, then numeric ID
         const pageId =
@@ -264,11 +263,17 @@ class TouchChatProcessor extends BaseProcessor {
         JOIN button_boxes bb ON bb.id = bbc.button_box_id
       `;
       try {
-        const buttonBoxCells = db.prepare(buttonBoxQuery).all() as (TouchChatButton & {
-          box_id: number;
-          layout_x: number;
-          layout_y: number;
-        })[];
+        const buttonBoxCells = await sqliteAll<
+          TouchChatButton & {
+            box_id: number;
+            layout_x: number;
+            layout_y: number;
+            location?: number;
+            span_x?: number;
+            span_y?: number;
+            symbolLinkId?: string;
+          }
+        >(db, buttonBoxQuery);
         const buttonBoxes = new Map<
           number,
           {
@@ -320,11 +325,9 @@ class TouchChatProcessor extends BaseProcessor {
             message: cell.message || '',
             semanticAction: semanticAction,
             semantic_id:
-              (((cell as any).symbol_link_id || (cell as any).symbolLinkId) as
-                | string
-                | undefined) || undefined, // Extract semantic_id from symbol_link_id
+              ((cell.symbol_link_id || cell.symbolLinkId) as string | undefined) || undefined, // Extract semantic_id from symbol_link_id
             visibility: mapTouchChatVisibility(
-              ((cell as any).visible as number | null | undefined) || undefined
+              (cell.visible as number | null | undefined) || undefined
             ),
             // Note: TouchChat does not use scan blocks in the file
             // Scanning is a runtime feature (linear/row-column patterns)
@@ -345,14 +348,14 @@ class TouchChatProcessor extends BaseProcessor {
           });
           boxData.buttons.push({
             button,
-            location: ((cell as any).location as number) || 0,
-            spanX: ((cell as any).span_x as number) || 1,
-            spanY: ((cell as any).span_y as number) || 1,
+            location: (cell.location as number) || 0,
+            spanX: (cell.span_x as number) || 1,
+            spanY: (cell.span_y as number) || 1,
           });
         });
 
         // Map button boxes to pages
-        const boxInstances = db.prepare('SELECT * FROM button_box_instances').all() as {
+        const boxInstances = await sqliteAll<{
           id: number;
           page_id: number;
           button_box_id: number;
@@ -360,7 +363,7 @@ class TouchChatProcessor extends BaseProcessor {
           position_y: number;
           size_x: number;
           size_y: number;
-        }[];
+        }>(db, 'SELECT * FROM button_box_instances');
 
         // Create a map to track page grid layouts
         const pageGrids = new Map<string, Array<Array<AACButton | null>>>();
@@ -469,9 +472,10 @@ class TouchChatProcessor extends BaseProcessor {
         WHERE r.type = 7
       `;
       try {
-        const pageButtons = db.prepare(pageButtonsQuery).all() as (TouchChatButton & {
-          type: number;
-        })[];
+        const pageButtons = await sqliteAll<TouchChatButton & { type: number }>(
+          db,
+          pageButtonsQuery
+        );
         pageButtons.forEach((btnRow) => {
           const style = buttonStyles.get(btnRow.button_style_id);
           // Create semantic action for TouchChat button
@@ -534,10 +538,10 @@ class TouchChatProcessor extends BaseProcessor {
         WHERE a.code IN (1, 8, 9)
       `;
       try {
-        const navActions = db.prepare(navActionsQuery).all() as {
-          resource_id: number;
-          target_page_id: string;
-        }[];
+        const navActions = await sqliteAll<{ resource_id: number; target_page_id: string }>(
+          db,
+          navActionsQuery
+        );
         navActions.forEach((nav) => {
           // Find button in any page by its resourceId
           for (const pageId in tree.pages) {
@@ -582,7 +586,7 @@ class TouchChatProcessor extends BaseProcessor {
       try {
         // First, try to get HOME page from special_pages table (TouchChat specific)
         const specialPagesQuery = "SELECT page_id FROM special_pages WHERE name = 'HOME'";
-        const homePageRow = db.prepare(specialPagesQuery).get() as { page_id: number } | undefined;
+        const homePageRow = await sqliteGet<{ page_id: number }>(db, specialPagesQuery);
 
         if (homePageRow) {
           // The page_id is the page's id (not resource_id), need to get the RID
@@ -593,12 +597,11 @@ class TouchChatProcessor extends BaseProcessor {
             WHERE p.id = ?
             LIMIT 1
           `;
-          const homePage = db.prepare(homePageIdQuery).get(homePageRow.page_id) as
-            | {
-                id: number;
-                rid?: string;
-              }
-            | undefined;
+          const homePage = await sqliteGet<{ id: number; rid?: string }>(
+            db,
+            homePageIdQuery,
+            homePageRow.page_id
+          );
 
           if (homePage) {
             const homePageUUID = homePage.rid || String(homePage.id);
@@ -612,7 +615,7 @@ class TouchChatProcessor extends BaseProcessor {
         // If no HOME page found, try tree_metadata table (general fallback)
         if (!tree.rootId) {
           const metadataQuery = "SELECT value FROM tree_metadata WHERE key = 'rootId'";
-          const rootIdRow = db.prepare(metadataQuery).get() as { value: string } | undefined;
+          const rootIdRow = await sqliteGet<{ value: string }>(db, metadataQuery);
           if (rootIdRow && tree.getPage(rootIdRow.value)) {
             tree.rootId = rootIdRow.value;
             tree.metadata.defaultHomePageId = rootIdRow.value;
@@ -638,10 +641,8 @@ class TouchChatProcessor extends BaseProcessor {
       return tree;
     } finally {
       // Clean up
-      if (cleanup) {
-        await cleanup();
-      } else if (db) {
-        db.close();
+      if (openResult) {
+        await closeSqliteDatabase(openResult);
       }
     }
   }
@@ -697,62 +698,63 @@ class TouchChatProcessor extends BaseProcessor {
       try {
         await writeBinaryToPath(dbPath, await vocabEntry.getData());
 
-        const Database = requireBetterSqlite3();
-        const db = new Database(dbPath, { readonly: false });
+        const openResult = await openSqliteDatabase(dbPath, {
+          readonly: false,
+          fileAdapter: this.options.fileAdapter,
+          sqliteAdapter: this.options.sqliteAdapter,
+        });
+        const db = openResult.db;
         try {
-          const getColumns = (tableName: string): Set<string> => {
+          const getColumns = async (tableName: string): Promise<Set<string>> => {
             try {
-              const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{
-                name: string;
-              }>;
+              const rows = await sqliteAll<{ name: string }>(db, `PRAGMA table_info(${tableName})`);
               return new Set(rows.map((row) => row.name));
             } catch {
               return new Set();
             }
           };
 
-          const resourceColumns = getColumns('resources');
-          const pageColumns = getColumns('pages');
-          const buttonColumns = getColumns('buttons');
+          const resourceColumns = await getColumns('resources');
+          const pageColumns = await getColumns('pages');
+          const buttonColumns = await getColumns('buttons');
 
           const updatePageResourceName = resourceColumns.has('name')
-            ? db.prepare(
+            ? await db.prepare(
                 'UPDATE resources SET name = ? WHERE name = ? AND id IN (SELECT resource_id FROM pages)'
               )
             : null;
           const updatePageName = pageColumns.has('name')
-            ? db.prepare('UPDATE pages SET name = ? WHERE name = ?')
+            ? await db.prepare('UPDATE pages SET name = ? WHERE name = ?')
             : null;
           const updateButtonLabel = buttonColumns.has('label')
-            ? db.prepare('UPDATE buttons SET label = ? WHERE label = ?')
+            ? await db.prepare('UPDATE buttons SET label = ? WHERE label = ?')
             : null;
           const updateButtonMessage = buttonColumns.has('message')
-            ? db.prepare('UPDATE buttons SET message = ? WHERE message = ?')
+            ? await db.prepare('UPDATE buttons SET message = ? WHERE message = ?')
             : null;
 
           const entriesToUpdate = Array.from(translations.entries());
-          const applyUpdates = db.transaction(() => {
-            entriesToUpdate.forEach(([original, translated]) => {
+          await withSqliteTransaction(db, async () => {
+            for (const [original, translated] of entriesToUpdate) {
               if (!translated || translated === original) {
-                return;
+                continue;
               }
               if (updatePageResourceName) {
-                updatePageResourceName.run(translated, original);
+                await updatePageResourceName.run(translated, original);
               }
               if (updatePageName) {
-                updatePageName.run(translated, original);
+                await updatePageName.run(translated, original);
               }
               if (updateButtonLabel) {
-                updateButtonLabel.run(translated, original);
+                await updateButtonLabel.run(translated, original);
               }
               if (updateButtonMessage) {
-                updateButtonMessage.run(translated, original);
+                await updateButtonMessage.run(translated, original);
               }
-            });
+            }
           });
-          applyUpdates();
         } finally {
-          db.close();
+          await closeSqliteDatabase(openResult);
         }
 
         const outputZip = await this.options.zipAdapter();
@@ -827,13 +829,21 @@ class TouchChatProcessor extends BaseProcessor {
     // Create a TouchChat database that matches the expected schema for loading
     const tmpDir = await mkTempDir('touchchat-export-');
     const dbPath = join(tmpDir, 'vocab.c4v');
+    let openResult: SqliteOpenResult | null = null;
+    let dbClosed = false;
 
     try {
-      const Database = requireBetterSqlite3();
-      const db = new Database(dbPath);
+      openResult = await openSqliteDatabase(dbPath, {
+        readonly: false,
+        fileAdapter: this.options.fileAdapter,
+        sqliteAdapter: this.options.sqliteAdapter,
+      });
+      const db = openResult.db;
 
       // Create schema that matches what loadIntoTree expects
-      db.exec(`
+      await sqliteExec(
+        db,
+        `
         CREATE TABLE IF NOT EXISTS resources (
           id INTEGER PRIMARY KEY,
           name TEXT,
@@ -956,11 +966,12 @@ class TouchChatProcessor extends BaseProcessor {
           bg_alignment INTEGER DEFAULT 0,
           force_bg_alignment INTEGER DEFAULT 0
         );
-      `);
+      `
+      );
 
       // Insert default styles
-      db.prepare('INSERT INTO button_styles (id) VALUES (1)').run();
-      db.prepare('INSERT INTO page_styles (id) VALUES (1)').run();
+      await sqliteRun(db, 'INSERT INTO button_styles (id) VALUES (1)');
+      await sqliteRun(db, 'INSERT INTO page_styles (id) VALUES (1)');
 
       // Helper function to convert hex color to integer
       const hexToInt = (hexColor?: string): number | null => {
@@ -986,7 +997,7 @@ class TouchChatProcessor extends BaseProcessor {
       const pageStyleMap = new Map<string, number>();
 
       // First pass: create pages and map IDs
-      Object.values(tree.pages).forEach((page) => {
+      for (const page of Object.values(tree.pages)) {
         // Try to use numeric ID if possible, otherwise assign sequential ID
         const numericPageId = /^\d+$/.test(page.id) ? parseInt(page.id) : pageIdCounter++;
         pageIdMap.set(page.id, numericPageId);
@@ -999,10 +1010,9 @@ class TouchChatProcessor extends BaseProcessor {
             pageStyleId = pageStyleIdCounter++;
             pageStyleMap.set(styleKey, pageStyleId);
 
-            const insertPageStyle = db.prepare(
-              'INSERT INTO page_styles (id, bg_color, force_bg_color) VALUES (?, ?, ?)'
-            );
-            insertPageStyle.run(
+            await sqliteRun(
+              db,
+              'INSERT INTO page_styles (id, bg_color, force_bg_color) VALUES (?, ?, ?)',
               pageStyleId,
               hexToInt(page.style.backgroundColor),
               page.style.backgroundColor ? 1 : 0
@@ -1017,29 +1027,38 @@ class TouchChatProcessor extends BaseProcessor {
 
         // Insert resource for page name
         const pageResourceId = resourceIdCounter++;
-        const insertResource = db.prepare(
-          'INSERT INTO resources (id, name, type) VALUES (?, ?, ?)'
+        await sqliteRun(
+          db,
+          'INSERT INTO resources (id, name, type) VALUES (?, ?, ?)',
+          pageResourceId,
+          page.name || 'Page',
+          0
         );
-        insertResource.run(pageResourceId, page.name || 'Page', 0);
 
         // Insert page with original ID preserved and style
-        const insertPage = db.prepare(
-          'INSERT INTO pages (id, resource_id, name, page_style_id) VALUES (?, ?, ?, ?)'
+        await sqliteRun(
+          db,
+          'INSERT INTO pages (id, resource_id, name, page_style_id) VALUES (?, ?, ?, ?)',
+          numericPageId,
+          pageResourceId,
+          page.name || 'Page',
+          pageStyleId
         );
-        insertPage.run(numericPageId, pageResourceId, page.name || 'Page', pageStyleId);
 
         // Store ID mapping
-        const insertIdMapping = db.prepare(
-          'INSERT INTO page_id_mapping (numeric_id, string_id) VALUES (?, ?)'
+        await sqliteRun(
+          db,
+          'INSERT INTO page_id_mapping (numeric_id, string_id) VALUES (?, ?)',
+          numericPageId,
+          page.id
         );
-        insertIdMapping.run(numericPageId, page.id);
-      });
+      }
 
       // Second pass: create buttons and their relationships
-      Object.values(tree.pages).forEach((page) => {
+      for (const page of Object.values(tree.pages)) {
         const numericPageId = pageIdMap.get(page.id);
         if (numericPageId === undefined) {
-          return;
+          continue;
         }
 
         if (page.buttons.length > 0) {
@@ -1057,16 +1076,18 @@ class TouchChatProcessor extends BaseProcessor {
 
           // Create a resource for the button box
           const buttonBoxResourceId = resourceIdCounter++;
-          const insertButtonBoxResource = db.prepare(
-            'INSERT INTO resources (id, name, type) VALUES (?, ?, ?)'
+          await sqliteRun(
+            db,
+            'INSERT INTO resources (id, name, type) VALUES (?, ?, ?)',
+            buttonBoxResourceId,
+            page.name || 'ButtonBox',
+            0
           );
-          insertButtonBoxResource.run(buttonBoxResourceId, page.name || 'ButtonBox', 0);
 
           // Insert button box with layout dimensions
-          const insertButtonBox = db.prepare(
-            'INSERT INTO button_boxes (id, resource_id, layout_x, layout_y, init_size_x, init_size_y) VALUES (?, ?, ?, ?, ?, ?)'
-          );
-          insertButtonBox.run(
+          await sqliteRun(
+            db,
+            'INSERT INTO button_boxes (id, resource_id, layout_x, layout_y, init_size_x, init_size_y) VALUES (?, ?, ?, ?, ?, ?)',
             buttonBoxId,
             buttonBoxResourceId,
             gridWidth,
@@ -1076,10 +1097,9 @@ class TouchChatProcessor extends BaseProcessor {
           );
 
           // Create button box instance with calculated dimensions
-          const insertButtonBoxInstance = db.prepare(
-            'INSERT INTO button_box_instances (id, page_id, button_box_id, position_x, position_y, size_x, size_y) VALUES (?, ?, ?, ?, ?, ?, ?)'
-          );
-          insertButtonBoxInstance.run(
+          await sqliteRun(
+            db,
+            'INSERT INTO button_box_instances (id, page_id, button_box_id, position_x, position_y, size_x, size_y) VALUES (?, ?, ?, ?, ?, ?, ?)',
             buttonBoxInstanceIdCounter++,
             numericPageId,
             buttonBoxId,
@@ -1090,7 +1110,7 @@ class TouchChatProcessor extends BaseProcessor {
           );
 
           // Insert buttons
-          page.buttons.forEach((button, index) => {
+          for (const [index, button] of page.buttons.entries()) {
             // Find button position in grid layout
             let buttonLocation = index; // Default fallback
             let buttonSpanX = 1;
@@ -1115,10 +1135,13 @@ class TouchChatProcessor extends BaseProcessor {
               }
             }
             const buttonResourceId = resourceIdCounter++;
-            const insertResource = db.prepare(
-              'INSERT INTO resources (id, name, type) VALUES (?, ?, ?)'
+            await sqliteRun(
+              db,
+              'INSERT INTO resources (id, name, type) VALUES (?, ?, ?)',
+              buttonResourceId,
+              button.label || 'Button',
+              7
             );
-            insertResource.run(buttonResourceId, button.label || 'Button', 7);
 
             const numericButtonId = parseInt(button.id) || buttonIdCounter++;
 
@@ -1130,10 +1153,9 @@ class TouchChatProcessor extends BaseProcessor {
                 buttonStyleId = buttonStyleIdCounter++;
                 buttonStyleMap.set(styleKey, buttonStyleId);
 
-                const insertButtonStyle = db.prepare(
-                  'INSERT INTO button_styles (id, label_on_top, transparent, font_color, body_color, border_color, border_width, font_name, font_bold, font_underline, font_italic, font_height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-                );
-                insertButtonStyle.run(
+                await sqliteRun(
+                  db,
+                  'INSERT INTO button_styles (id, label_on_top, transparent, font_color, body_color, border_color, border_width, font_name, font_bold, font_underline, font_italic, font_height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                   buttonStyleId,
                   button.style.labelOnTop ? 1 : 0,
                   button.style.transparent ? 1 : 0,
@@ -1156,10 +1178,9 @@ class TouchChatProcessor extends BaseProcessor {
             }
 
             if (!insertedButtonIds.has(numericButtonId)) {
-              const insertButton = db.prepare(
-                'INSERT INTO buttons (id, resource_id, label, message, visible, button_style_id) VALUES (?, ?, ?, ?, ?, ?)'
-              );
-              insertButton.run(
+              await sqliteRun(
+                db,
+                'INSERT INTO buttons (id, resource_id, label, message, visible, button_style_id) VALUES (?, ?, ?, ?, ?, ?)',
                 numericButtonId,
                 buttonResourceId,
                 button.label || '',
@@ -1171,10 +1192,9 @@ class TouchChatProcessor extends BaseProcessor {
             }
 
             // Insert button box cell with styling
-            const insertButtonBoxCell = db.prepare(
-              'INSERT INTO button_box_cells (button_box_id, resource_id, location, span_x, span_y, button_style_id, label, message, box_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-            );
-            insertButtonBoxCell.run(
+            await sqliteRun(
+              db,
+              'INSERT INTO button_box_cells (button_box_id, resource_id, location, span_x, span_y, button_style_id, label, message, box_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
               buttonBoxId,
               buttonResourceId,
               buttonLocation,
@@ -1192,33 +1212,43 @@ class TouchChatProcessor extends BaseProcessor {
               const targetPageId = targetId ? pageIdMap.get(targetId) : null;
               if (targetPageId) {
                 // Insert navigation action
-                const insertAction = db.prepare(
-                  'INSERT INTO actions (id, resource_id, code) VALUES (?, ?, ?)'
-                );
                 const actionCode = button.semanticAction.platformData?.touchChat?.actionCode || 1;
-                insertAction.run(actionIdCounter, buttonResourceId, actionCode);
+                await sqliteRun(
+                  db,
+                  'INSERT INTO actions (id, resource_id, code) VALUES (?, ?, ?)',
+                  actionIdCounter,
+                  buttonResourceId,
+                  actionCode
+                );
 
                 // Insert action data
-                const insertActionData = db.prepare(
-                  'INSERT INTO action_data (action_id, value) VALUES (?, ?)'
-                );
                 const actionData =
                   button.semanticAction.platformData?.touchChat?.actionData || String(targetPageId);
-                insertActionData.run(actionIdCounter, actionData);
+                await sqliteRun(
+                  db,
+                  'INSERT INTO action_data (action_id, value) VALUES (?, ?)',
+                  actionIdCounter,
+                  actionData
+                );
                 actionIdCounter++;
               }
             }
-          });
+          }
         }
-      });
+      }
 
       // Save tree metadata (root ID)
       if (tree.rootId) {
-        const insertMetadata = db.prepare('INSERT INTO tree_metadata (key, value) VALUES (?, ?)');
-        insertMetadata.run('rootId', tree.rootId);
+        await sqliteRun(
+          db,
+          'INSERT INTO tree_metadata (key, value) VALUES (?, ?)',
+          'rootId',
+          tree.rootId
+        );
       }
 
-      db.close();
+      await closeSqliteDatabase(openResult);
+      dbClosed = true;
 
       // Create zip file with the database
       const zip = await this.options.zipAdapter();
@@ -1231,6 +1261,9 @@ class TouchChatProcessor extends BaseProcessor {
       ]);
       await writeBinaryToPath(outputPath, zipData);
     } finally {
+      if (openResult && !dbClosed) {
+        await closeSqliteDatabase(openResult);
+      }
       // Clean up
       if (await pathExists(tmpDir)) {
         await removePath(tmpDir, { recursive: true, force: true });
@@ -1352,7 +1385,11 @@ class TouchChatProcessor extends BaseProcessor {
    * @returns Promise with validation result
    */
   async validate(filePath: string): Promise<ValidationResult> {
-    return await TouchChatValidator.validateFile(filePath, this.options.fileAdapter);
+    return await TouchChatValidator.validateFile(
+      filePath,
+      this.options.fileAdapter,
+      this.options.sqliteAdapter
+    );
   }
 
   /**

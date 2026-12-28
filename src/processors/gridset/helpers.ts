@@ -17,7 +17,13 @@ import {
   ProcessorInput,
 } from '../../utils/io';
 import { getZipAdapter, ZipAdapter } from '../../utils/zip';
-import { requireBetterSqlite3 } from '../../utils/sqlite';
+import {
+  closeSqliteDatabase,
+  defaultSqliteAdapter,
+  openSqliteDatabase,
+  SqliteAdapter,
+  SqliteOpenResult,
+} from '../../utils/sqlite';
 
 function normalizeZipPath(p: string): string {
   const unified = p.replace(/\\/g, '/');
@@ -430,16 +436,23 @@ function parseGrid3ContentXml(xmlContent: string): string {
  */
 export async function readGrid3History(
   historyDbPath: string,
-  fileAdapter: FileAdapter = defaultFileAdapter
+  fileAdapter: FileAdapter = defaultFileAdapter,
+  sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
 ): Promise<Grid3HistoryEntry[]> {
   const { pathExists } = fileAdapter;
   if (!(await pathExists(historyDbPath))) return [];
 
-  const Database = requireBetterSqlite3();
-  const db = new Database(historyDbPath, { readonly: true });
-  const rows = db
-    .prepare(
-      `
+  let result: SqliteOpenResult | null = null;
+  try {
+    result = await openSqliteDatabase(historyDbPath, {
+      readonly: true,
+      fileAdapter,
+      sqliteAdapter,
+    });
+    const db = result.db;
+    const rows = (await (
+      await db.prepare(
+        `
       SELECT p.Id as PhraseId,
              p.Text as TextValue,
              p.Content as ContentXml,
@@ -451,57 +464,62 @@ export async function readGrid3History(
       WHERE ph.Timestamp <> 0
       ORDER BY ph.Timestamp ASC
     `
-    )
-    .all() as Array<{
-    PhraseId: number;
-    TextValue?: string;
-    ContentXml?: string;
-    TickValue?: number | bigint;
-    Latitude?: number;
-    Longitude?: number;
-  }>;
+      )
+    ).all()) as Array<{
+      PhraseId: number;
+      TextValue?: string;
+      ContentXml?: string;
+      TickValue?: number | bigint;
+      Latitude?: number;
+      Longitude?: number;
+    }>;
 
-  const events = new Map<number, Grid3HistoryEntry>();
+    const events = new Map<number, Grid3HistoryEntry>();
 
-  for (const row of rows) {
-    const phraseId: number = row.PhraseId;
-    const rawContentSource = [row.ContentXml, row.TextValue].find((candidate) => {
-      if (candidate === null || candidate === undefined) return false;
-      const asString = String(candidate);
-      return asString.trim().length > 0;
-    });
-    if (rawContentSource === undefined) {
-      continue; // Skip history rows with no usable text content
+    for (const row of rows) {
+      const phraseId: number = row.PhraseId;
+      const rawContentSource = [row.ContentXml, row.TextValue].find((candidate) => {
+        if (candidate === null || candidate === undefined) return false;
+        const asString = String(candidate);
+        return asString.trim().length > 0;
+      });
+      if (rawContentSource === undefined) {
+        continue; // Skip history rows with no usable text content
+      }
+
+      const rawContentText = String(rawContentSource);
+      const contentText = parseGrid3ContentXml(rawContentText);
+      const rawXml =
+        typeof row.ContentXml === 'string' && row.ContentXml.trim().length > 0
+          ? row.ContentXml
+          : undefined;
+      const entry =
+        events.get(phraseId) ??
+        ({
+          id: `grid:${phraseId}`,
+          content: contentText,
+          occurrences: [],
+          rawXml,
+        } as Grid3HistoryEntry);
+
+      entry.occurrences.push({
+        timestamp: dotNetTicksToDate(BigInt(row.TickValue ?? 0)),
+        latitude: row.Latitude ?? null,
+        longitude: row.Longitude ?? null,
+        type: 'utterance',
+        intent: AACSemanticIntent.SPEAK_TEXT,
+        category: AACSemanticCategory.COMMUNICATION,
+      });
+
+      events.set(phraseId, entry);
     }
 
-    const rawContentText = String(rawContentSource);
-    const contentText = parseGrid3ContentXml(rawContentText);
-    const rawXml =
-      typeof row.ContentXml === 'string' && row.ContentXml.trim().length > 0
-        ? row.ContentXml
-        : undefined;
-    const entry =
-      events.get(phraseId) ??
-      ({
-        id: `grid:${phraseId}`,
-        content: contentText,
-        occurrences: [],
-        rawXml,
-      } as Grid3HistoryEntry);
-
-    entry.occurrences.push({
-      timestamp: dotNetTicksToDate(BigInt(row.TickValue ?? 0)),
-      latitude: row.Latitude ?? null,
-      longitude: row.Longitude ?? null,
-      type: 'utterance',
-      intent: AACSemanticIntent.SPEAK_TEXT,
-      category: AACSemanticCategory.COMMUNICATION,
-    });
-
-    events.set(phraseId, entry);
+    return Array.from(events.values());
+  } finally {
+    if (result) {
+      await closeSqliteDatabase(result);
+    }
   }
-
-  return Array.from(events.values());
 }
 
 /**
@@ -512,19 +530,26 @@ export async function readGrid3History(
  */
 export async function readGrid3HistoryForUser(
   userName: string,
-  langCode?: string
+  langCode?: string,
+  fileAdapter: FileAdapter = defaultFileAdapter,
+  sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
 ): Promise<Grid3HistoryEntry[]> {
-  const dbPath = await findGrid3UserHistory(userName, langCode);
+  const dbPath = await findGrid3UserHistory(userName, langCode, fileAdapter);
   if (!dbPath) return [];
-  return await readGrid3History(dbPath);
+  return await readGrid3History(dbPath, fileAdapter, sqliteAdapter);
 }
 
 /**
  * Load all available Grid 3 histories on the machine.
  * @returns Combined history entries from every discovered history.sqlite
  */
-export async function readAllGrid3History(): Promise<Grid3HistoryEntry[]> {
-  const paths = await findGrid3HistoryDatabases();
-  const history = await Promise.all(paths.map(async (p) => await readGrid3History(p)));
+export async function readAllGrid3History(
+  fileAdapter: FileAdapter = defaultFileAdapter,
+  sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
+): Promise<Grid3HistoryEntry[]> {
+  const paths = await findGrid3HistoryDatabases(fileAdapter);
+  const history = await Promise.all(
+    paths.map(async (p) => await readGrid3History(p, fileAdapter, sqliteAdapter))
+  );
   return history.flat();
 }

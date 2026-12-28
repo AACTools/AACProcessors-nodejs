@@ -1,59 +1,86 @@
 import { extractSymbolReferences } from '../processors/gridset/symbols';
 import { defaultFileAdapter, FileAdapter } from '../utils/io';
+import {
+  closeSqliteDatabase,
+  defaultSqliteAdapter,
+  openSqliteDatabase,
+  SqliteAdapter,
+  SqliteOpenResult,
+} from '../utils/sqlite';
 
 // Dynamic imports for optional dependencies
-type Database = typeof import('better-sqlite3');
 type AdmZip = typeof import('adm-zip');
 type XMLParser = typeof import('fast-xml-parser').XMLParser;
 
 // --- Base Classes ---
 export abstract class SymbolExtractor {
-  abstract getSymbolReferences(filePath: string): string[];
+  abstract getSymbolReferences(filePath: string, sqliteAdapter?: SqliteAdapter): Promise<string[]>;
 }
 
 export abstract class SymbolResolver {
   protected symbolPath: string;
   protected dbPath: string;
   protected fileAdapter: FileAdapter;
+  protected sqliteAdapter: SqliteAdapter;
 
-  constructor(symbolPath: string, dbPath: string, fileAdapter: FileAdapter = defaultFileAdapter) {
+  constructor(
+    symbolPath: string,
+    dbPath: string,
+    fileAdapter: FileAdapter = defaultFileAdapter,
+    sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
+  ) {
     this.symbolPath = symbolPath;
     this.dbPath = dbPath;
     this.fileAdapter = fileAdapter;
+    this.sqliteAdapter = sqliteAdapter;
   }
 
   abstract resolveSymbol(symbolRef: string): Promise<string | null>;
 }
 
 // --- Snap (Tobii Dynavox) ---
-let Database: Database | null = null;
-try {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  Database = require('better-sqlite3');
-} catch {
-  Database = null;
-}
-
 export class SnapSymbolExtractor extends SymbolExtractor {
-  getSymbolReferences(filePath: string): string[] {
-    if (!Database) throw new Error('better-sqlite3 not installed');
-    const db = new Database(filePath, { readonly: true });
-    const rows = db
-      .prepare('SELECT DISTINCT LibrarySymbolId FROM Button WHERE LibrarySymbolId IS NOT NULL')
-      .all() as { LibrarySymbolId: number }[];
-    db.close();
-    return rows.map((row) => String(row.LibrarySymbolId));
+  async getSymbolReferences(
+    filePath: string,
+    sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
+  ): Promise<string[]> {
+    let result: SqliteOpenResult | null = null;
+    try {
+      result = await openSqliteDatabase(filePath, { readonly: true, sqliteAdapter });
+      const rows = (await (
+        await result.db.prepare(
+          'SELECT DISTINCT LibrarySymbolId FROM Button WHERE LibrarySymbolId IS NOT NULL'
+        )
+      ).all()) as { LibrarySymbolId: number }[];
+      return rows.map((row) => String(row.LibrarySymbolId));
+    } finally {
+      if (result) {
+        await closeSqliteDatabase(result);
+      }
+    }
   }
 }
 
 export class SnapSymbolResolver extends SymbolResolver {
   async resolveSymbol(symbolRef: string): Promise<string | null> {
     const { join, writeBinaryToPath } = this.fileAdapter;
-    if (!Database) throw new Error('better-sqlite3 not installed');
-    const db = new Database(this.dbPath, { readonly: true });
-    const query = 'SELECT ImageData FROM Symbol WHERE Id = ?';
-    const row = db.prepare(query).get(symbolRef) as { ImageData: Buffer } | undefined;
-    db.close();
+    let result: SqliteOpenResult | null = null;
+    let row: { ImageData: Buffer } | undefined;
+    try {
+      result = await openSqliteDatabase(this.dbPath, {
+        readonly: true,
+        fileAdapter: this.fileAdapter,
+        sqliteAdapter: this.sqliteAdapter,
+      });
+      const query = 'SELECT ImageData FROM Symbol WHERE Id = ?';
+      row = (await (await result.db.prepare(query)).get(symbolRef)) as
+        | { ImageData: Buffer }
+        | undefined;
+    } finally {
+      if (result) {
+        await closeSqliteDatabase(result);
+      }
+    }
     if (!row) return null;
 
     const outPath = join(this.symbolPath, `${symbolRef}.png`);
@@ -79,7 +106,7 @@ try {
 }
 
 export class Grid3SymbolExtractor extends SymbolExtractor {
-  getSymbolReferences(filePath: string): string[] {
+  getSymbolReferences(filePath: string): Promise<string[]> {
     if (!AdmZip || !XMLParser) throw new Error('adm-zip or fast-xml-parser not installed');
 
     // Import GridsetProcessor dynamically to avoid circular dependencies
@@ -89,7 +116,7 @@ export class Grid3SymbolExtractor extends SymbolExtractor {
     const tree = proc.loadIntoTree(filePath);
 
     // Use the existing extractSymbolReferences function from gridset/symbols.ts
-    return extractSymbolReferences(tree);
+    return Promise.resolve(extractSymbolReferences(tree));
   }
 }
 
@@ -105,9 +132,9 @@ export class Grid3SymbolResolver extends SymbolResolver {
 
 // --- TouchChat ---
 export class TouchChatSymbolExtractor extends SymbolExtractor {
-  getSymbolReferences(_filePath: string): string[] {
+  getSymbolReferences(_filePath: string): Promise<string[]> {
     // Implementation depends on TouchChat file format
-    return [];
+    return Promise.resolve([]);
   }
 }
 

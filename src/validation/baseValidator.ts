@@ -1,4 +1,5 @@
 import { defaultFileAdapter } from '../utils/io';
+import { defaultSqliteAdapter } from '../utils/sqlite';
 import { getZipAdapter } from '../utils/zip';
 import {
   ValidationError,
@@ -25,9 +26,9 @@ export abstract class BaseValidator {
       includeWarnings: options.includeWarnings ?? true,
       stopOnBlocker: options.stopOnBlocker ?? true,
       customRules: options.customRules || [],
-      fileAdapter: defaultFileAdapter,
-      zipAdapter: getZipAdapter,
-      ...options,
+      fileAdapter: options.fileAdapter ?? defaultFileAdapter,
+      sqliteAdapter: options.sqliteAdapter ?? defaultSqliteAdapter,
+      zipAdapter: options.zipAdapter ?? getZipAdapter,
     };
     this.reset();
   }

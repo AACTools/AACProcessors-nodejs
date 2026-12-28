@@ -1,0 +1,122 @@
+import path from 'path';
+import { SnapProcessor } from '../../src/processors/snapProcessor';
+import { TouchChatProcessor } from '../../src/processors/touchchatProcessor';
+import { SnapValidator } from '../../src/validation/snapValidator';
+import { TouchChatValidator } from '../../src/validation/touchChatValidator';
+import { readSnapUsage } from '../../src/processors/snap/helpers';
+import {
+  defaultSqliteAdapter,
+  type SqliteAdapter,
+  type SqliteDatabaseAdapter,
+  type SqliteStatementAdapter,
+} from '../../src/utils/sqlite';
+
+/**
+ * Wrap the default adapter so every operation returns a Promise.
+ * This simulates an asynchronous engine such as Expo SQLite.
+ */
+function createAsyncRecordingAdapter(): {
+  adapter: SqliteAdapter;
+  opens: Array<{ input: unknown; readonly?: boolean; fileMustExist?: boolean }>;
+} {
+  const opens: Array<{ input: unknown; readonly?: boolean; fileMustExist?: boolean }> = [];
+
+  const wrapDatabase = (db: SqliteDatabaseAdapter): SqliteDatabaseAdapter => ({
+    async prepare(sql: string): Promise<SqliteStatementAdapter> {
+      const stmt = await db.prepare(sql);
+      return {
+        async all(...params: unknown[]) {
+          return await stmt.all(...params);
+        },
+        async get(...params: unknown[]) {
+          return await stmt.get(...params);
+        },
+        async run(...params: unknown[]) {
+          return await stmt.run(...params);
+        },
+      };
+    },
+    async exec(sql: string) {
+      await db.exec(sql);
+    },
+    async close() {
+      await db.close();
+    },
+  });
+
+  const adapter: SqliteAdapter = {
+    async open(input, options) {
+      opens.push({
+        input,
+        readonly: options?.readonly,
+        fileMustExist: options?.fileMustExist,
+      });
+      const result = await defaultSqliteAdapter.open(input, options);
+      return {
+        db: wrapDatabase(result.db),
+        cleanup: result.cleanup ? async () => await result.cleanup?.() : undefined,
+      };
+    },
+  };
+
+  return { adapter, opens };
+}
+
+describe('SqliteAdapter support', () => {
+  const snapFile = path.join(__dirname, '../assets/snap/example.spb');
+  const touchchatFile = path.join(__dirname, '../assets/excel/example.ce');
+
+  it('uses the provided adapter when loading a Snap file', async () => {
+    const { adapter, opens } = createAsyncRecordingAdapter();
+    const processor = new SnapProcessor(null, { sqliteAdapter: adapter });
+
+    const tree = await processor.loadIntoTree(snapFile);
+
+    expect(Object.keys(tree.pages).length).toBeGreaterThan(0);
+    expect(opens.length).toBeGreaterThan(0);
+    expect(opens[0].readonly).toBe(true);
+  });
+
+  it('uses the provided adapter when loading a TouchChat file from a buffer', async () => {
+    const { adapter, opens } = createAsyncRecordingAdapter();
+    const processor = new TouchChatProcessor({ sqliteAdapter: adapter });
+
+    const tree = await processor.loadIntoTree(touchchatFile);
+
+    expect(Object.keys(tree.pages).length).toBeGreaterThan(0);
+    expect(opens.length).toBeGreaterThan(0);
+    expect(opens[0].readonly).toBe(true);
+  });
+
+  it('passes the adapter to validators', async () => {
+    const { adapter, opens } = createAsyncRecordingAdapter();
+    const buffer = (await import('fs')).readFileSync(snapFile);
+
+    const result = await new SnapValidator({ sqliteAdapter: adapter }).validate(
+      buffer,
+      path.basename(snapFile),
+      buffer.length
+    );
+
+    expect(result.format).toBe('snap');
+    expect(opens.length).toBeGreaterThan(0);
+  });
+
+  it('passes the adapter to TouchChatValidator.validateFile', async () => {
+    const { adapter, opens } = createAsyncRecordingAdapter();
+
+    const result = await TouchChatValidator.validateFile(touchchatFile, undefined, adapter);
+
+    expect(result.format).toBe('touchchat');
+    expect(opens.length).toBeGreaterThan(0);
+  });
+
+  it('passes the adapter to readSnapUsage', async () => {
+    const { adapter, opens } = createAsyncRecordingAdapter();
+
+    const entries = await readSnapUsage(snapFile, undefined, adapter);
+
+    expect(Array.isArray(entries)).toBe(true);
+    expect(opens.length).toBe(1);
+  });
+});

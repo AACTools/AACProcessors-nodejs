@@ -1,4 +1,6 @@
 import { dotNetTicksToDate } from '../../utils/dotnetTicks';
+import type { FileAdapter } from '../../utils/io';
+import type { SqliteAdapter } from '../../utils/sqlite';
 import {
   findGrid3Users,
   Grid3UserPath,
@@ -173,8 +175,12 @@ export function exportHistoryToBaton(
 /**
  * Read Grid 3 phrase history from a history.sqlite database and tag entries with their source.
  */
-export async function readGrid3History(historyDbPath: string): Promise<HistoryEntry[]> {
-  const history = await readGrid3HistoryImpl(historyDbPath);
+export async function readGrid3History(
+  historyDbPath: string,
+  fileAdapter?: FileAdapter,
+  sqliteAdapter?: SqliteAdapter
+): Promise<HistoryEntry[]> {
+  const history = await readGrid3HistoryImpl(historyDbPath, fileAdapter, sqliteAdapter);
   return history.map((e) => ({
     ...e,
     source: 'Grid',
@@ -186,9 +192,11 @@ export async function readGrid3History(historyDbPath: string): Promise<HistoryEn
  */
 export async function readGrid3HistoryForUser(
   userName: string,
-  langCode?: string
+  langCode?: string,
+  fileAdapter?: FileAdapter,
+  sqliteAdapter?: SqliteAdapter
 ): Promise<HistoryEntry[]> {
-  const history = await readGrid3HistoryForUserImpl(userName, langCode);
+  const history = await readGrid3HistoryForUserImpl(userName, langCode, fileAdapter, sqliteAdapter);
   return history.map((e) => ({
     ...e,
     source: 'Grid',
@@ -198,16 +206,23 @@ export async function readGrid3HistoryForUser(
 /**
  * Read every available Grid 3 history database on the machine.
  */
-export async function readAllGrid3History(): Promise<HistoryEntry[]> {
-  const history = await readAllGrid3HistoryImpl();
+export async function readAllGrid3History(
+  fileAdapter?: FileAdapter,
+  sqliteAdapter?: SqliteAdapter
+): Promise<HistoryEntry[]> {
+  const history = await readAllGrid3HistoryImpl(fileAdapter, sqliteAdapter);
   return history.map((e) => ({ ...e, source: 'Grid' }));
 }
 
 /**
  * Read Snap button usage from a pageset database and tag entries with source.
  */
-export async function readSnapUsage(pagesetPath: string): Promise<HistoryEntry[]> {
-  const usage = await readSnapUsageImpl(pagesetPath);
+export async function readSnapUsage(
+  pagesetPath: string,
+  fileAdapter?: FileAdapter,
+  sqliteAdapter?: SqliteAdapter
+): Promise<HistoryEntry[]> {
+  const usage = await readSnapUsageImpl(pagesetPath, fileAdapter, sqliteAdapter);
   return usage.map((e) => ({ ...e, source: 'Snap' }));
 }
 
@@ -216,17 +231,27 @@ export async function readSnapUsage(pagesetPath: string): Promise<HistoryEntry[]
  */
 export async function readSnapUsageForUser(
   userId?: string,
-  packageNamePattern = 'TobiiDynavox'
+  packageNamePattern = 'TobiiDynavox',
+  fileAdapter?: FileAdapter,
+  sqliteAdapter?: SqliteAdapter
 ): Promise<HistoryEntry[]> {
-  const usage = await readSnapUsageForUserImpl(userId, packageNamePattern);
+  const usage = await readSnapUsageForUserImpl(
+    userId,
+    packageNamePattern,
+    fileAdapter,
+    sqliteAdapter
+  );
   return usage.map((e) => ({
     ...e,
     source: 'Snap',
   }));
 }
 
-export async function listSnapUsers(): Promise<SnapUserInfo[]> {
-  return await findSnapUsers();
+export async function listSnapUsers(
+  packageNamePattern = 'TobiiDynavox',
+  fileAdapter?: FileAdapter
+): Promise<SnapUserInfo[]> {
+  return await findSnapUsers(packageNamePattern, fileAdapter);
 }
 
 /**
@@ -240,11 +265,16 @@ export async function listGrid3Users(): Promise<Grid3UserPath[]> {
  * Convenience helper to gather all available history across Grid 3 and Snap.
  * Returns an empty array if no history files are present.
  */
-export async function collectUnifiedHistory(): Promise<HistoryEntry[]> {
-  const gridHistory = await readAllGrid3History();
-  const users = await findSnapUsers();
+export async function collectUnifiedHistory(
+  fileAdapter?: FileAdapter,
+  sqliteAdapter?: SqliteAdapter
+): Promise<HistoryEntry[]> {
+  const gridHistory = await readAllGrid3History(fileAdapter, sqliteAdapter);
+  const users = await findSnapUsers(undefined, fileAdapter);
   const snapHistory = await Promise.all(
-    users.map(async (u) => await readSnapUsageForUser(u.userId))
+    users.map(
+      async (u) => await readSnapUsageForUser(u.userId, undefined, fileAdapter, sqliteAdapter)
+    )
   );
   return [...gridHistory, ...snapHistory.flat()];
 }

@@ -44,6 +44,7 @@ import { AACTree, AACButton, AACSemanticCategory } from './treeStructure';
 import { StringCasing, detectCasing, isNumericOrEmpty } from './stringCasing';
 import { ValidationResult } from '../validation/validationTypes';
 import { BinaryOutput, defaultFileAdapter, FileAdapter, ProcessorInput } from '../utils/io';
+import { defaultSqliteAdapter, SqliteAdapter } from '../utils/sqlite';
 import { getZipAdapter, ZipAdapter } from '../utils/zip';
 import type { ProcessorCapabilities } from '../types/aac';
 
@@ -76,6 +77,9 @@ export interface ProcessorConfig {
 
   // Adapter for reading/writing files
   fileAdapter: FileAdapter;
+
+  // Adapter for opening/querying SQLite databases
+  sqliteAdapter: SqliteAdapter;
 
   // Adapter for handling encoding/decoding zip files
   zipAdapter: (input?: ProcessorInput, fileAdapter?: FileAdapter) => Promise<ZipAdapter>;
@@ -131,9 +135,10 @@ abstract class BaseProcessor {
       excludeNavigationButtons: true,
       excludeSystemButtons: true,
       preserveAllButtons: false,
-      fileAdapter: defaultFileAdapter,
-      zipAdapter: getZipAdapter,
       ...options,
+      fileAdapter: options.fileAdapter ?? defaultFileAdapter,
+      sqliteAdapter: options.sqliteAdapter ?? defaultSqliteAdapter,
+      zipAdapter: options.zipAdapter ?? getZipAdapter,
     };
   }
 

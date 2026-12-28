@@ -36,7 +36,7 @@ import { GridsetValidator } from './gridsetValidator';
 import { SnapValidator } from './snapValidator';
 import { TouchChatValidator } from './touchChatValidator';
 import { BaseValidator } from './baseValidator';
-import { ValidationResult } from './validationTypes';
+import { ValidationOptions, ValidationResult } from './validationTypes';
 import { AstericsGridValidator } from './astericsValidator';
 import { ExcelValidator } from './excelValidator';
 import { OpmlValidator } from './opmlValidator';
@@ -51,74 +51,81 @@ import {
   toUint8Array,
   type ProcessorInput,
 } from '../utils/io';
+import type { SqliteAdapter } from '../utils/sqlite';
 
-export function getValidatorForFormat(format: string): BaseValidator | null {
+export function getValidatorForFormat(
+  format: string,
+  options?: ValidationOptions
+): BaseValidator | null {
   switch (format.toLowerCase()) {
     case 'obf':
     case 'obz':
-      return new ObfValidator();
+      return new ObfValidator(options);
     case 'gridset':
     case 'gridsetx':
-      return new GridsetValidator();
+      return new GridsetValidator(options);
     case 'snap':
     case 'spb':
     case 'sps':
-      return new SnapValidator();
+      return new SnapValidator(options);
     case 'touchchat':
     case 'ce':
-      return new TouchChatValidator();
+      return new TouchChatValidator(options);
     case 'asterics':
     case 'grd':
-      return new AstericsGridValidator();
+      return new AstericsGridValidator(options);
     case 'excel':
     case 'xlsx':
     case 'xls':
-      return new ExcelValidator();
+      return new ExcelValidator(options);
     case 'opml':
-      return new OpmlValidator();
+      return new OpmlValidator(options);
     case 'dot':
-      return new DotValidator();
+      return new DotValidator(options);
     case 'applepanels':
     case 'plist':
     case 'ascconfig':
-      return new ApplePanelsValidator();
+      return new ApplePanelsValidator(options);
     case 'obfset':
-      return new ObfsetValidator();
+      return new ObfsetValidator(options);
     default:
       return null;
   }
 }
 
-export function getValidatorForFile(filename: string): BaseValidator | null {
+export function getValidatorForFile(
+  filename: string,
+  options?: ValidationOptions
+): BaseValidator | null {
   const ext = filename.toLowerCase().split('.').pop();
   if (!ext) return null;
 
   switch (ext) {
     case 'obf':
     case 'obz':
-      return new ObfValidator();
+      return new ObfValidator(options);
     case 'gridset':
     case 'gridsetx':
-      return new GridsetValidator();
+      return new GridsetValidator(options);
     case 'spb':
     case 'sps':
-      return new SnapValidator();
+      return new SnapValidator(options);
     case 'ce':
-      return new TouchChatValidator();
+      return new TouchChatValidator(options);
     case 'grd':
-      return new AstericsGridValidator();
+      return new AstericsGridValidator(options);
     case 'xlsx':
     case 'xls':
-      return new ExcelValidator();
+      return new ExcelValidator(options);
     case 'opml':
-      return new OpmlValidator();
+      return new OpmlValidator(options);
     case 'dot':
-      return new DotValidator();
+      return new DotValidator(options);
     case 'plist':
     case 'ascconfig':
-      return new ApplePanelsValidator();
+      return new ApplePanelsValidator(options);
     case 'obfset':
-      return new ObfsetValidator();
+      return new ObfsetValidator(options);
     default:
       return null;
   }
@@ -132,12 +139,15 @@ export function getValidatorForFile(filename: string): BaseValidator | null {
 export async function validateFileOrBuffer(
   filePathOrBuffer: ProcessorInput,
   fileAdapter?: FileAdapter,
-  filenameHint?: string
+  filenameHint?: string,
+  sqliteAdapter?: SqliteAdapter
 ): Promise<ValidationResult> {
   const isPath = typeof filePathOrBuffer === 'string';
   const name = filenameHint || (isPath ? getBasename(filePathOrBuffer) : 'upload');
-  const validator = getValidatorForFile(name) || getValidatorForFormat(name);
   const adapter = fileAdapter ?? defaultFileAdapter;
+  const validator =
+    getValidatorForFile(name, { fileAdapter: adapter, sqliteAdapter }) ||
+    getValidatorForFormat(name, { fileAdapter: adapter, sqliteAdapter });
 
   if (!validator) {
     throw new Error(`No validator registered for ${name}`);
@@ -148,18 +158,22 @@ export async function validateFileOrBuffer(
       throw new Error('File path validation is only supported in Node.js environments.');
     }
     const ctor = validator.constructor as typeof BaseValidator & {
-      validateFile?: (filePath: string) => Promise<ValidationResult>;
+      validateFile?: (
+        filePath: string,
+        fileAdapter?: FileAdapter,
+        sqliteAdapter?: SqliteAdapter
+      ) => Promise<ValidationResult>;
     };
 
     if (typeof ctor.validateFile === 'function') {
-      return ctor.validateFile(filePathOrBuffer);
+      return await ctor.validateFile(filePathOrBuffer, adapter, sqliteAdapter);
     }
 
     const buf = await adapter.readBinaryFromInput(filePathOrBuffer);
     const size = await adapter.getFileSize(filePathOrBuffer);
-    return validator.validate(buf, getBasename(filePathOrBuffer), size);
+    return await validator.validate(buf, getBasename(filePathOrBuffer), size);
   }
 
   const buffer = toUint8Array(filePathOrBuffer);
-  return validator.validate(buffer, name, buffer.byteLength);
+  return await validator.validate(buffer, name, buffer.byteLength);
 }

@@ -1,4 +1,5 @@
 import { FileAdapter, ProcessorInput } from '../utils/io';
+import { SqliteAdapter } from '../utils/sqlite';
 import { ZipAdapter } from '../utils/zip';
 
 /**
@@ -65,6 +66,8 @@ export interface ValidationConfig {
   customRules?: ValidationRule[];
   /** Adapter for handling file IO (optional) */
   fileAdapter: FileAdapter;
+  /** Adapter for opening/querying SQLite databases (optional) */
+  sqliteAdapter: SqliteAdapter;
   /** Adapter for handling ZIP files (optional) */
   zipAdapter: (input: ProcessorInput) => Promise<ZipAdapter>;
 }

@@ -18,7 +18,16 @@ import { generateCloneId } from '../utilities/analytics/utils/idGenerator';
 import { SnapValidator } from '../validation/snapValidator';
 import { ValidationResult } from '../validation/validationTypes';
 import { ProcessorInput, getNodeRequire, isNodeRuntime } from '../utils/io';
-import { openSqliteDatabase, requireBetterSqlite3 } from '../utils/sqlite';
+import {
+  closeSqliteDatabase,
+  openSqliteDatabase,
+  sqliteAll,
+  sqliteExec,
+  sqliteGet,
+  sqliteRun,
+  SqliteOpenResult,
+  withSqliteTransaction,
+} from '../utils/sqlite';
 
 /**
  * Convert a Buffer or Uint8Array to base64 string (browser and Node compatible)
@@ -128,7 +137,7 @@ class SnapProcessor extends BaseProcessor {
   async loadIntoTree(filePathOrBuffer: ProcessorInput): Promise<AACTree> {
     const { writeBinaryToPath, removePath, mkTempDir, basename, join } = this.options.fileAdapter;
     const tree = new AACTree();
-    let dbResult: Awaited<ReturnType<typeof openSqliteDatabase>> | null = null;
+    let dbResult: SqliteOpenResult | null = null;
     let cleanupTempZip: (() => Promise<void>) | null = null;
 
     try {
@@ -166,14 +175,13 @@ class SnapProcessor extends BaseProcessor {
       dbResult = await openSqliteDatabase(inputFile, {
         readonly: true,
         fileAdapter: this.options.fileAdapter,
+        sqliteAdapter: this.options.sqliteAdapter,
       });
       const db = dbResult.db;
 
-      const getTableColumns = (tableName: string): Set<string> => {
+      const getTableColumns = async (tableName: string): Promise<Set<string>> => {
         try {
-          const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{
-            name: string;
-          }>;
+          const rows = await sqliteAll<{ name: string }>(db, `PRAGMA table_info(${tableName})`);
           return new Set(rows.map((row) => row.name));
         } catch {
           return new Set();
@@ -181,7 +189,7 @@ class SnapProcessor extends BaseProcessor {
       };
 
       // Load pages first, using UniqueId as canonical id
-      const pages = db.prepare('SELECT * FROM Page').all();
+      const pages = await sqliteAll(db, 'SELECT * FROM Page');
 
       // Load PageSetProperties to find default Keyboard and Home pages
       let defaultKeyboardPageId: string | undefined;
@@ -189,7 +197,7 @@ class SnapProcessor extends BaseProcessor {
       let dashboardPageId: string | undefined;
       let toolbarId: string | undefined;
       try {
-        const properties = db.prepare('SELECT * FROM PageSetProperties').get();
+        const properties = await sqliteGet(db, 'SELECT * FROM PageSetProperties');
         if (properties) {
           defaultKeyboardPageId = properties.DefaultKeyboardPageUniqueId;
           defaultHomePageId = properties.DefaultHomePageUniqueId;
@@ -280,13 +288,11 @@ class SnapProcessor extends BaseProcessor {
 
       const scanGroupsByPageLayout = new Map<number, SnapScanGroup[]>();
       try {
-        const scanGroupRows = db
-          .prepare('SELECT Id, SerializedGridPositions, PageLayoutId FROM ScanGroup ORDER BY Id')
-          .all() as {
+        const scanGroupRows = await sqliteAll<{
           Id: number;
           SerializedGridPositions: string;
           PageLayoutId: number;
-        }[];
+        }>(db, 'SELECT Id, SerializedGridPositions, PageLayoutId FROM ScanGroup ORDER BY Id');
 
         if (scanGroupRows && scanGroupRows.length > 0) {
           // Group by PageLayoutId first
@@ -342,9 +348,11 @@ class SnapProcessor extends BaseProcessor {
         // Select PageLayout for this page based on preference
         let selectedPageLayoutId: number | null = null;
         try {
-          const pageLayouts = db
-            .prepare('SELECT Id, PageLayoutSetting FROM PageLayout WHERE PageId = ?')
-            .all(pageRow.Id) as { Id: number; PageLayoutSetting: string }[];
+          const pageLayouts = await sqliteAll<{ Id: number; PageLayoutSetting: string }>(
+            db,
+            'SELECT Id, PageLayoutSetting FROM PageLayout WHERE PageId = ?',
+            pageRow.Id
+          );
 
           if (pageLayouts && pageLayouts.length > 0) {
             // Parse PageLayoutSetting: "columns,rows,hasScanGroups,?"
@@ -406,7 +414,7 @@ class SnapProcessor extends BaseProcessor {
         // Load buttons
         let buttons: any[] = [];
         try {
-          const buttonColumns = getTableColumns('Button');
+          const buttonColumns = await getTableColumns('Button');
           const selectFields = [
             'b.Id',
             'b.Label',
@@ -445,8 +453,8 @@ class SnapProcessor extends BaseProcessor {
             );
           }
 
-          const placementColumns = getTableColumns('ElementPlacement');
-          const hasButtonPageLink = getTableColumns('ButtonPageLink').size > 0;
+          const placementColumns = await getTableColumns('ElementPlacement');
+          const hasButtonPageLink = (await getTableColumns('ButtonPageLink')).size > 0;
 
           selectFields.push(
             placementColumns.has('GridPosition') ? 'ep.GridPosition' : 'NULL AS GridPosition',
@@ -461,7 +469,7 @@ class SnapProcessor extends BaseProcessor {
             selectFields.push('NULL AS LinkedPageUniqueId');
           }
 
-          const hasCommandSequence = getTableColumns('CommandSequence').size > 0;
+          const hasCommandSequence = (await getTableColumns('CommandSequence')).size > 0;
           if (hasCommandSequence) {
             selectFields.push('cs.SerializedCommands');
           } else {
@@ -478,9 +486,9 @@ class SnapProcessor extends BaseProcessor {
              WHERE er.PageId = ? ${selectedPageLayoutId ? 'AND ep.PageLayoutId = ?' : ''}
            `;
           if (selectedPageLayoutId) {
-            buttons = db.prepare(buttonQuery).all(pageRow.Id, selectedPageLayoutId);
+            buttons = await sqliteAll(db, buttonQuery, pageRow.Id, selectedPageLayoutId);
           } else {
-            buttons = db.prepare(buttonQuery).all(pageRow.Id);
+            buttons = await sqliteAll(db, buttonQuery, pageRow.Id);
           }
         } catch (err) {
           const errorMessage = err instanceof Error ? err.message : String(err);
@@ -517,7 +525,7 @@ class SnapProcessor extends BaseProcessor {
         const pageGrid = pageGrids.get(uniqueId);
         if (!pageGrid) continue;
 
-        buttons.forEach((btnRow) => {
+        for (const btnRow of buttons) {
           // Determine navigation target UniqueId, if possible
           let targetPageUniqueId: string | undefined = undefined;
           if (btnRow.NavigatePageId && idToUniqueId[String(btnRow.NavigatePageId)]) {
@@ -562,15 +570,17 @@ class SnapProcessor extends BaseProcessor {
           let audioRecording;
           if (this.loadAudio && btnRow.MessageRecordingId && btnRow.MessageRecordingId > 0) {
             try {
-              const recordingData = db
-                .prepare(
-                  `
+              const recordingData = await sqliteGet<{
+                Id: number;
+                Identifier: string;
+                Data: Buffer;
+              }>(
+                db,
+                `
                 SELECT Id, Identifier, Data FROM PageSetData WHERE Id = ?
-              `
-                )
-                .get(btnRow.MessageRecordingId) as
-                | { Id: number; Identifier: string; Data: Buffer }
-                | undefined;
+              `,
+                btnRow.MessageRecordingId
+              );
 
               if (recordingData) {
                 audioRecording = {
@@ -592,15 +602,17 @@ class SnapProcessor extends BaseProcessor {
           const buttonParameters: { image_id?: string } = {};
           if (btnRow.PageSetImageId && btnRow.PageSetImageId > 0) {
             try {
-              const imageData = db
-                .prepare(
-                  `
-                  SELECT Id, Identifier, Data FROM PageSetData WHERE Id = ?
+              const imageData = await sqliteGet<{
+                Id: number;
+                Identifier: string;
+                Data: Buffer;
+              }>(
+                db,
                 `
-                )
-                .get(btnRow.PageSetImageId) as
-                | { Id: number; Identifier: string; Data: Buffer }
-                | undefined;
+                  SELECT Id, Identifier, Data FROM PageSetData WHERE Id = ?
+                `,
+                btnRow.PageSetImageId
+              );
 
               if (imageData && imageData.Data && imageData.Data.length > 0) {
                 // Snap files can store different types of image data:
@@ -822,7 +834,7 @@ class SnapProcessor extends BaseProcessor {
               targetPage.parentId = parentUniqueId;
             }
           }
-        });
+        }
 
         // Set grid layout for the current page
         const currentPage = tree.getPage(uniqueId);
@@ -872,10 +884,8 @@ class SnapProcessor extends BaseProcessor {
         throw new Error(`Failed to load Snap file: ${error.message}`);
       }
     } finally {
-      if (dbResult?.cleanup) {
-        await dbResult.cleanup();
-      } else if (dbResult?.db) {
-        dbResult.db.close();
+      if (dbResult) {
+        await closeSqliteDatabase(dbResult);
       }
       // Clean up temporary extracted .sps file from .sub.zip
       if (cleanupTempZip) {
@@ -911,22 +921,24 @@ class SnapProcessor extends BaseProcessor {
       }
       await writeBinaryToPath(outputPath, await readBinaryFromInput(inputPath));
 
-      const Database = requireBetterSqlite3();
-      const db = new Database(outputPath, { readonly: false });
+      const openResult = await openSqliteDatabase(outputPath, {
+        readonly: false,
+        fileAdapter: this.options.fileAdapter,
+        sqliteAdapter: this.options.sqliteAdapter,
+      });
+      const db = openResult.db;
       try {
-        const getColumns = (tableName: string): Set<string> => {
+        const getColumns = async (tableName: string): Promise<Set<string>> => {
           try {
-            const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{
-              name: string;
-            }>;
+            const rows = await sqliteAll<{ name: string }>(db, `PRAGMA table_info(${tableName})`);
             return new Set(rows.map((row) => row.name));
           } catch {
             return new Set();
           }
         };
 
-        const pageColumns = getColumns('Page');
-        const buttonColumns = getColumns('Button');
+        const pageColumns = await getColumns('Page');
+        const buttonColumns = await getColumns('Button');
 
         const pageUpdates: string[] = [];
         const pageWhere: string[] = [];
@@ -945,41 +957,40 @@ class SnapProcessor extends BaseProcessor {
 
         const updatePage =
           pageUpdates.length > 0
-            ? db.prepare(
+            ? await db.prepare(
                 `UPDATE Page SET ${pageUpdates.join(', ')} WHERE ${pageWhere.join(' OR ')}`
               )
             : null;
 
         const updateLabel = buttonColumns.has('Label')
-          ? db.prepare('UPDATE Button SET Label = ? WHERE Label = ?')
+          ? await db.prepare('UPDATE Button SET Label = ? WHERE Label = ?')
           : null;
         const updateMessage = buttonColumns.has('Message')
-          ? db.prepare('UPDATE Button SET Message = ? WHERE Message = ?')
+          ? await db.prepare('UPDATE Button SET Message = ? WHERE Message = ?')
           : null;
 
         const entries = Array.from(translations.entries());
-        const applyUpdates = db.transaction(() => {
-          entries.forEach(([original, translated]) => {
+        await withSqliteTransaction(db, async () => {
+          for (const [original, translated] of entries) {
             if (!translated || translated === original) {
-              return;
+              continue;
             }
             if (updatePage) {
               const updateValues: string[] = [];
               pageColumnsToUse.forEach(() => updateValues.push(translated));
               pageColumnsToUse.forEach(() => updateValues.push(original));
-              updatePage.run(...updateValues);
+              await updatePage.run(...updateValues);
             }
             if (updateLabel) {
-              updateLabel.run(translated, original);
+              await updateLabel.run(translated, original);
             }
             if (updateMessage) {
-              updateMessage.run(translated, original);
+              await updateMessage.run(translated, original);
             }
-          });
+          }
         });
-        applyUpdates();
       } finally {
-        db.close();
+        await closeSqliteDatabase(openResult);
       }
 
       return await readBinaryFromInput(outputPath);
@@ -1067,31 +1078,33 @@ class SnapProcessor extends BaseProcessor {
     }
 
     // 2. Open the copy.
-    const Database = requireBetterSqlite3();
-    const db = new Database(outputPath, { readonly: false });
+    const openResult = await openSqliteDatabase(outputPath, {
+      readonly: false,
+      fileAdapter: this.options.fileAdapter,
+      sqliteAdapter: this.options.sqliteAdapter,
+    });
+    const db = openResult.db;
 
     try {
       // 3. Schema introspection — different Snap versions have different optional columns.
-      const tableColumns = (table: string): Set<string> => {
+      const tableColumns = async (table: string): Promise<Set<string>> => {
         try {
-          const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
-            name: string;
-          }>;
+          const rows = await sqliteAll<{ name: string }>(db, `PRAGMA table_info(${table})`);
           return new Set(rows.map((r) => r.name));
         } catch {
           return new Set();
         }
       };
-      const buttonCols = tableColumns('Button');
-      const placementCols = tableColumns('ElementPlacement');
+      const buttonCols = await tableColumns('Button');
+      const placementCols = await tableColumns('ElementPlacement');
       const hasPlacementVisible = placementCols.has('Visible');
       const hasPlacementPageLayoutId = placementCols.has('PageLayoutId');
 
       // 4. UniqueId → numeric Page.Id map.
-      const pageRows = db.prepare('SELECT Id, UniqueId FROM Page').all() as Array<{
-        Id: number;
-        UniqueId: string | null;
-      }>;
+      const pageRows = await sqliteAll<{ Id: number; UniqueId: string | null }>(
+        db,
+        'SELECT Id, UniqueId FROM Page'
+      );
       const uniqueIdToPageId = new Map<string, number>();
       for (const row of pageRows) {
         if (row.UniqueId) uniqueIdToPageId.set(String(row.UniqueId), row.Id);
@@ -1109,17 +1122,18 @@ class SnapProcessor extends BaseProcessor {
       }
       const layoutsByPage = new Map<number, LayoutInfo[]>();
       try {
-        const layoutRows = db
-          .prepare('SELECT Id, PageId, PageLayoutSetting FROM PageLayout')
-          .all() as Array<{ Id: number; PageId: number; PageLayoutSetting: string | null }>;
+        const layoutRows = await sqliteAll<{
+          Id: number;
+          PageId: number;
+          PageLayoutSetting: string | null;
+        }>(db, 'SELECT Id, PageId, PageLayoutSetting FROM PageLayout');
 
         // Pre-load occupied placements per layout so we can avoid (x,y) collisions.
         const placementsByLayout = new Map<number, Set<string>>();
-        const placementRows = db
-          .prepare(
-            'SELECT PageLayoutId, GridPosition FROM ElementPlacement WHERE GridPosition IS NOT NULL AND PageLayoutId IS NOT NULL'
-          )
-          .all() as Array<{ PageLayoutId: number; GridPosition: string }>;
+        const placementRows = await sqliteAll<{ PageLayoutId: number; GridPosition: string }>(
+          db,
+          'SELECT PageLayoutId, GridPosition FROM ElementPlacement WHERE GridPosition IS NOT NULL AND PageLayoutId IS NOT NULL'
+        );
         for (const r of placementRows) {
           let set = placementsByLayout.get(r.PageLayoutId);
           if (!set) {
@@ -1184,23 +1198,24 @@ class SnapProcessor extends BaseProcessor {
             });
 
       // 5. Next-available IDs for inserts.
-      const nextId = (table: string): number => {
-        const row = db.prepare(`SELECT COALESCE(MAX(Id), 0) AS maxId FROM ${table}`).get() as {
+      const nextId = async (table: string): Promise<number> => {
+        const row = (await sqliteGet(db, `SELECT COALESCE(MAX(Id), 0) AS maxId FROM ${table}`)) as {
           maxId: number;
         };
         return (row.maxId || 0) + 1;
       };
-      let nextButtonId = nextId('Button');
-      let nextElementRefId = nextId('ElementReference');
-      let nextPlacementId = nextId('ElementPlacement');
+      let nextButtonId = await nextId('Button');
+      let nextElementRefId = await nextId('ElementReference');
+      let nextPlacementId = await nextId('ElementPlacement');
       // CommandSequence is optional but TD Snap crashes on some pages (e.g. dashboards
       // like "Google Home Speaker") when a button has no CommandSequence row. Every
       // button in the original DB has one. We track this only if the table exists.
-      const hasCommandSequence = tableColumns('CommandSequence').size > 0;
-      let nextCommandSequenceId = hasCommandSequence ? nextId('CommandSequence') : 0;
+      const hasCommandSequence = (await tableColumns('CommandSequence')).size > 0;
+      let nextCommandSequenceId = hasCommandSequence ? await nextId('CommandSequence') : 0;
+      const erColumns = await tableColumns('ElementReference');
 
       // 6. Replay mutations inside one transaction for atomicity + speed.
-      const replay = db.transaction(() => {
+      await withSqliteTransaction(db, async () => {
         for (const page of Object.values(tree.pages)) {
           if (page.pendingMutations.length === 0) continue;
 
@@ -1228,23 +1243,29 @@ class SnapProcessor extends BaseProcessor {
                 }
                 if (sets.length === 0) break;
                 args.push(Number(mutation.buttonId));
-                db.prepare(`UPDATE Button SET ${sets.join(', ')} WHERE Id = ?`).run(...args);
+                await sqliteRun(db, `UPDATE Button SET ${sets.join(', ')} WHERE Id = ?`, ...args);
                 break;
               }
 
               case 'removeButton': {
                 // Hide all placements that reference the button's ElementReference.
-                const buttonRow = db
-                  .prepare('SELECT ElementReferenceId FROM Button WHERE Id = ?')
-                  .get(Number(mutation.buttonId)) as { ElementReferenceId: number } | undefined;
+                const buttonRow = await sqliteGet<{ ElementReferenceId: number }>(
+                  db,
+                  'SELECT ElementReferenceId FROM Button WHERE Id = ?',
+                  Number(mutation.buttonId)
+                );
                 if (!buttonRow || buttonRow.ElementReferenceId == null) break;
                 if (hasPlacementVisible) {
-                  db.prepare(
-                    'UPDATE ElementPlacement SET Visible = 0 WHERE ElementReferenceId = ?'
-                  ).run(buttonRow.ElementReferenceId);
+                  await sqliteRun(
+                    db,
+                    'UPDATE ElementPlacement SET Visible = 0 WHERE ElementReferenceId = ?',
+                    buttonRow.ElementReferenceId
+                  );
                 } else {
                   // Older schemas without Visible: delete the placements outright.
-                  db.prepare('DELETE FROM ElementPlacement WHERE ElementReferenceId = ?').run(
+                  await sqliteRun(
+                    db,
+                    'DELETE FROM ElementPlacement WHERE ElementReferenceId = ?',
                     buttonRow.ElementReferenceId
                   );
                 }
@@ -1261,7 +1282,6 @@ class SnapProcessor extends BaseProcessor {
                 // — NULL values crash dashboard pages (e.g. "Google Home Speaker").
                 // Defaults below match the modal values across real Snap files
                 // (>99% of existing rows in Core First Scanning use them).
-                const erColumns = tableColumns('ElementReference');
                 const erCandidates: Array<{ col: string; value: unknown }> = [
                   { col: 'Id', value: elementRefId },
                   { col: 'PageId', value: numericPageId },
@@ -1271,11 +1291,13 @@ class SnapProcessor extends BaseProcessor {
                   { col: 'AudioCueRecordingId', value: 0 }, // 0 = no audio cue (99.99% of rows)
                 ];
                 const erFieldsPresent = erCandidates.filter((f) => erColumns.has(f.col));
-                db.prepare(
+                await sqliteRun(
+                  db,
                   `INSERT INTO ElementReference (${erFieldsPresent
                     .map((f) => f.col)
-                    .join(', ')}) VALUES (${erFieldsPresent.map(() => '?').join(', ')})`
-                ).run(...erFieldsPresent.map((f) => f.value));
+                    .join(', ')}) VALUES (${erFieldsPresent.map(() => '?').join(', ')})`,
+                  ...erFieldsPresent.map((f) => f.value)
+                );
 
                 // Button: provide non-NULL defaults for columns TD Snap reads.
                 // ContentType = 6 (normal speak button), CommandFlags = 8 (standard),
@@ -1305,7 +1327,7 @@ class SnapProcessor extends BaseProcessor {
                 const sql = `INSERT INTO Button (${presentFields
                   .map((f) => f.col)
                   .join(', ')}) VALUES (${presentFields.map(() => '?').join(', ')})`;
-                db.prepare(sql).run(...presentFields.map((f) => f.value));
+                await sqliteRun(db, sql, ...presentFields.map((f) => f.value));
 
                 // Insert a default CommandSequence row that explicitly speaks the
                 // button's Label ($type:3 = MessageAction, value 0 = speak Label).
@@ -1314,9 +1336,9 @@ class SnapProcessor extends BaseProcessor {
                 // dashboard pages (e.g. "Google Home Speaker") crash on render —
                 // empty $values is only used for hidden/help-text buttons.
                 if (hasCommandSequence) {
-                  db.prepare(
-                    'INSERT INTO CommandSequence (Id, SerializedCommands, ButtonId) VALUES (?, ?, ?)'
-                  ).run(
+                  await sqliteRun(
+                    db,
+                    'INSERT INTO CommandSequence (Id, SerializedCommands, ButtonId) VALUES (?, ?, ?)',
                     nextCommandSequenceId++,
                     '{"$type":"1","$values":[{"$type":"3","MessageAction":0}]}',
                     buttonId
@@ -1330,13 +1352,21 @@ class SnapProcessor extends BaseProcessor {
                 if (layouts.length === 0) {
                   const placementId = nextPlacementId++;
                   if (hasPlacementPageLayoutId) {
-                    db.prepare(
-                      "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, PageLayoutId, Visible) VALUES (?, ?, ?, '1,1', NULL, 1)"
-                    ).run(placementId, elementRefId, `${prefX},${prefY}`);
+                    await sqliteRun(
+                      db,
+                      "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, PageLayoutId, Visible) VALUES (?, ?, ?, '1,1', NULL, 1)",
+                      placementId,
+                      elementRefId,
+                      `${prefX},${prefY}`
+                    );
                   } else {
-                    db.prepare(
-                      "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, Visible) VALUES (?, ?, ?, '1,1', 1)"
-                    ).run(placementId, elementRefId, `${prefX},${prefY}`);
+                    await sqliteRun(
+                      db,
+                      "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, Visible) VALUES (?, ?, ?, '1,1', 1)",
+                      placementId,
+                      elementRefId,
+                      `${prefX},${prefY}`
+                    );
                   }
                 } else {
                   // INVARIANT: every Button must have exactly one ElementPlacement
@@ -1355,21 +1385,41 @@ class SnapProcessor extends BaseProcessor {
                     const gridPosition = cell ?? `${info.cols},0`;
                     const placementId = nextPlacementId++;
                     if (hasPlacementPageLayoutId && hasPlacementVisible) {
-                      db.prepare(
-                        "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, PageLayoutId, Visible) VALUES (?, ?, ?, '1,1', ?, ?)"
-                      ).run(placementId, elementRefId, gridPosition, info.id, visible);
+                      await sqliteRun(
+                        db,
+                        "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, PageLayoutId, Visible) VALUES (?, ?, ?, '1,1', ?, ?)",
+                        placementId,
+                        elementRefId,
+                        gridPosition,
+                        info.id,
+                        visible
+                      );
                     } else if (hasPlacementPageLayoutId) {
-                      db.prepare(
-                        "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, PageLayoutId) VALUES (?, ?, ?, '1,1', ?)"
-                      ).run(placementId, elementRefId, gridPosition, info.id);
+                      await sqliteRun(
+                        db,
+                        "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, PageLayoutId) VALUES (?, ?, ?, '1,1', ?)",
+                        placementId,
+                        elementRefId,
+                        gridPosition,
+                        info.id
+                      );
                     } else if (hasPlacementVisible) {
-                      db.prepare(
-                        "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, Visible) VALUES (?, ?, ?, '1,1', ?)"
-                      ).run(placementId, elementRefId, gridPosition, visible);
+                      await sqliteRun(
+                        db,
+                        "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan, Visible) VALUES (?, ?, ?, '1,1', ?)",
+                        placementId,
+                        elementRefId,
+                        gridPosition,
+                        visible
+                      );
                     } else {
-                      db.prepare(
-                        "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan) VALUES (?, ?, ?, '1,1')"
-                      ).run(placementId, elementRefId, gridPosition);
+                      await sqliteRun(
+                        db,
+                        "INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition, GridSpan) VALUES (?, ?, ?, '1,1')",
+                        placementId,
+                        elementRefId,
+                        gridPosition
+                      );
                     }
                   }
                 }
@@ -1385,10 +1435,8 @@ class SnapProcessor extends BaseProcessor {
           }
         }
       });
-
-      replay();
     } finally {
-      db.close();
+      await closeSqliteDatabase(openResult);
     }
   }
 
@@ -1406,12 +1454,18 @@ class SnapProcessor extends BaseProcessor {
       await removePath(outputPath);
     }
     // Create a new SQLite database for Snap format
-    const Database = requireBetterSqlite3();
-    const db = new Database(outputPath, { readonly: false });
+    const openResult = await openSqliteDatabase(outputPath, {
+      readonly: false,
+      fileAdapter: this.options.fileAdapter,
+      sqliteAdapter: this.options.sqliteAdapter,
+    });
+    const db = openResult.db;
 
     try {
       // Create basic Snap database schema (simplified)
-      db.exec(`
+      await sqliteExec(
+        db,
+        `
         CREATE TABLE IF NOT EXISTS Page (
           Id INTEGER PRIMARY KEY,
           UniqueId TEXT UNIQUE,
@@ -1471,7 +1525,8 @@ class SnapProcessor extends BaseProcessor {
           DashboardUniqueId TEXT,
           ToolBarUniqueId TEXT
         );
-      `);
+      `
+      );
 
       // Insert pages
       let pageIdCounter = 1;
@@ -1482,22 +1537,21 @@ class SnapProcessor extends BaseProcessor {
 
       const pageIdMap = new Map<string, number>();
       const pageSetDataIdentifierMap = new Map<string, number>();
-      const insertPageSetData = db.prepare(
+      const insertPageSetData = await db.prepare(
         'INSERT INTO PageSetData (Id, Identifier, Data, RefCount) VALUES (?, ?, ?, ?)'
       );
-      const incrementRefCount = db.prepare(
+      const incrementRefCount = await db.prepare(
         'UPDATE PageSetData SET RefCount = RefCount + 1 WHERE Id = ?'
       );
 
       // First pass: create all pages
-      Object.values(tree.pages).forEach((page) => {
+      for (const page of Object.values(tree.pages)) {
         const numericPageId = pageIdCounter++;
         pageIdMap.set(page.id, numericPageId);
 
-        const insertPage = db.prepare(
-          'INSERT INTO Page (Id, UniqueId, Title, Name, BackgroundColor) VALUES (?, ?, ?, ?, ?)'
-        );
-        insertPage.run(
+        await sqliteRun(
+          db,
+          'INSERT INTO Page (Id, UniqueId, Title, Name, BackgroundColor) VALUES (?, ?, ?, ?, ?)',
           numericPageId,
           page.id,
           page.name || '',
@@ -1506,16 +1560,16 @@ class SnapProcessor extends BaseProcessor {
             ? parseInt(page.style.backgroundColor.replace('#', ''), 16)
             : null
         );
-      });
+      }
 
       // Second pass: create buttons with proper page references
-      Object.values(tree.pages).forEach((page) => {
+      for (const page of Object.values(tree.pages)) {
         const numericPageId = pageIdMap.get(page.id);
         if (numericPageId === undefined) {
-          return;
+          continue;
         }
 
-        page.buttons.forEach((button, index) => {
+        for (const [index, button] of page.buttons.entries()) {
           // Find button position in grid layout
           let gridPosition = `${index % 4},${Math.floor(index / 4)}`; // Default fallback
 
@@ -1535,10 +1589,12 @@ class SnapProcessor extends BaseProcessor {
           const elementRefId = elementRefIdCounter++;
 
           // Insert ElementReference
-          const insertElementRef = db.prepare(
-            'INSERT INTO ElementReference (Id, PageId) VALUES (?, ?)'
+          await sqliteRun(
+            db,
+            'INSERT INTO ElementReference (Id, PageId) VALUES (?, ?)',
+            elementRefId,
+            numericPageId
           );
-          insertElementRef.run(elementRefId, numericPageId);
 
           // Insert Button - handle semantic actions
           let navigatePageId = null;
@@ -1549,7 +1605,7 @@ class SnapProcessor extends BaseProcessor {
             navigatePageId = targetId ? pageIdMap.get(targetId) || null : null;
           }
 
-          const insertButton = db.prepare(
+          const insertButton = await db.prepare(
             'INSERT INTO Button (Id, Label, Message, NavigatePageId, ElementReferenceId, LibrarySymbolId, PageSetImageId, MessageRecordingId, SerializedMessageSoundMetadata, UseMessageRecording, LabelColor, BackgroundColor, BorderColor, BorderThickness, FontSize, FontFamily, FontStyle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
           );
 
@@ -1567,10 +1623,10 @@ class SnapProcessor extends BaseProcessor {
             let audioId = pageSetDataIdentifierMap.get(identifier);
             if (!audioId) {
               audioId = pageSetDataIdCounter++;
-              insertPageSetData.run(audioId, identifier, audio.data, 1);
+              await insertPageSetData.run(audioId, identifier, audio.data, 1);
               pageSetDataIdentifierMap.set(identifier, audioId);
             } else {
-              incrementRefCount.run(audioId);
+              await incrementRefCount.run(audioId);
             }
 
             messageRecordingId = audioId;
@@ -1587,10 +1643,10 @@ class SnapProcessor extends BaseProcessor {
             let imageId = pageSetDataIdentifierMap.get(imageIdentifier);
             if (!imageId) {
               imageId = pageSetDataIdCounter++;
-              insertPageSetData.run(imageId, imageIdentifier, button.parameters.imageData, 1);
+              await insertPageSetData.run(imageId, imageIdentifier, button.parameters.imageData, 1);
               pageSetDataIdentifierMap.set(imageIdentifier, imageId);
             } else {
-              incrementRefCount.run(imageId);
+              await incrementRefCount.run(imageId);
             }
             pageSetImageId = imageId;
           } else if (
@@ -1608,10 +1664,10 @@ class SnapProcessor extends BaseProcessor {
                 let imageId = pageSetDataIdentifierMap.get(imageIdentifier);
                 if (!imageId) {
                   imageId = pageSetDataIdCounter++;
-                  insertPageSetData.run(imageId, imageIdentifier, imageData, 1);
+                  await insertPageSetData.run(imageId, imageIdentifier, imageData, 1);
                   pageSetDataIdentifierMap.set(imageIdentifier, imageId);
                 } else {
-                  incrementRefCount.run(imageId);
+                  await incrementRefCount.run(imageId);
                 }
                 pageSetImageId = imageId;
               }
@@ -1627,7 +1683,7 @@ class SnapProcessor extends BaseProcessor {
           let retries = 3;
           while (retries > 0) {
             try {
-              insertButton.run(
+              await insertButton.run(
                 buttonIdCounter++,
                 button.label || '',
                 button.message || button.label || '',
@@ -1668,23 +1724,26 @@ class SnapProcessor extends BaseProcessor {
           }
 
           // Insert ElementPlacement
-          const insertPlacement = db.prepare(
-            'INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition) VALUES (?, ?, ?)'
+          await sqliteRun(
+            db,
+            'INSERT INTO ElementPlacement (Id, ElementReferenceId, GridPosition) VALUES (?, ?, ?)',
+            placementIdCounter++,
+            elementRefId,
+            gridPosition
           );
-          insertPlacement.run(placementIdCounter++, elementRefId, gridPosition);
-        });
-      });
+        }
+      }
 
       // Insert PageSetProperties metadata
-      const insertProps = db.prepare(`
+      await sqliteRun(
+        db,
+        `
         INSERT INTO PageSetProperties (
           Id, Name, Description, Author, Locale, 
           DefaultHomePageUniqueId, DefaultKeyboardPageUniqueId, 
           DashboardUniqueId, ToolBarUniqueId
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-
-      insertProps.run(
+      `,
         1,
         tree.metadata?.name || null,
         tree.metadata?.description || null,
@@ -1696,7 +1755,7 @@ class SnapProcessor extends BaseProcessor {
         tree.metadata?.hasGlobalToolbar ? tree.metadata.toolbarId || null : null
       );
     } finally {
-      db.close();
+      await closeSqliteDatabase(openResult);
     }
   }
 
@@ -1712,50 +1771,66 @@ class SnapProcessor extends BaseProcessor {
     if (!isNodeRuntime()) {
       throw new Error('addAudioToButton is only supported in Node.js environments.');
     }
-    const Database = requireBetterSqlite3();
     const crypto = getNodeRequire()('crypto') as typeof import('crypto');
-    const db = new Database(dbPath, { fileMustExist: true });
+    const openResult = await openSqliteDatabase(dbPath, {
+      readonly: false,
+      fileMustExist: true,
+      fileAdapter: this.options.fileAdapter,
+      sqliteAdapter: this.options.sqliteAdapter,
+    });
+    const db = openResult.db;
 
     try {
       // Ensure PageSetData table exists
-      db.exec(`
+      await sqliteExec(
+        db,
+        `
             CREATE TABLE IF NOT EXISTS PageSetData (
                 Id INTEGER PRIMARY KEY,
                 Identifier TEXT UNIQUE,
                 Data BLOB
             );
-        `);
+        `
+      );
 
       // Generate SHA1 hash for the identifier
       const sha1Hash = crypto.createHash('sha1').update(audioData).digest('hex');
       const identifier = `SND:${sha1Hash}`;
 
       // Check if audio with this identifier already exists
-      let audioId;
-      const existingAudio = db
-        .prepare('SELECT Id FROM PageSetData WHERE Identifier = ?')
-        .get(identifier) as { Id: number } | undefined;
+      let audioId: number;
+      const existingAudio = await sqliteGet<{ Id: number }>(
+        db,
+        'SELECT Id FROM PageSetData WHERE Identifier = ?',
+        identifier
+      );
 
       if (existingAudio) {
         audioId = existingAudio.Id;
       } else {
         // Insert new audio data
-        const result = db
-          .prepare('INSERT INTO PageSetData (Identifier, Data) VALUES (?, ?)')
-          .run(identifier, audioData);
+        const result = await sqliteRun(
+          db,
+          'INSERT INTO PageSetData (Identifier, Data) VALUES (?, ?)',
+          identifier,
+          audioData
+        );
         audioId = Number(result.lastInsertRowid);
       }
 
       // Update button to reference the audio
-      const updateButton = db.prepare(
-        'UPDATE Button SET MessageRecordingId = ?, UseMessageRecording = 1, SerializedMessageSoundMetadata = ? WHERE Id = ?'
-      );
       const metadataJson = metadata ? JSON.stringify({ FileName: metadata }) : null;
-      updateButton.run(audioId, metadataJson, buttonId);
+      await sqliteRun(
+        db,
+        'UPDATE Button SET MessageRecordingId = ?, UseMessageRecording = 1, SerializedMessageSoundMetadata = ? WHERE Id = ?',
+        audioId,
+        metadataJson,
+        buttonId
+      );
 
-      return Promise.resolve(audioId);
+      return audioId;
     } finally {
-      db.close();
+      await closeSqliteDatabase(openResult);
     }
   }
 
@@ -1783,48 +1858,56 @@ class SnapProcessor extends BaseProcessor {
   /**
    * Extract buttons from a specific page that need audio recordings
    */
-  extractButtonsForAudio(
+  async extractButtonsForAudio(
     dbPath: string,
     pageUniqueId: string
-  ): Array<{
-    id: number;
-    label: string;
-    message: string;
-    hasAudio: boolean;
-  }> {
+  ): Promise<
+    Array<{
+      id: number;
+      label: string;
+      message: string;
+      hasAudio: boolean;
+    }>
+  > {
     if (!isNodeRuntime()) {
       throw new Error('extractButtonsForAudio is only supported in Node.js environments.');
     }
-    const Database = requireBetterSqlite3();
-    const db = new Database(dbPath, { readonly: true });
+    const openResult = await openSqliteDatabase(dbPath, {
+      readonly: true,
+      fileAdapter: this.options.fileAdapter,
+      sqliteAdapter: this.options.sqliteAdapter,
+    });
+    const db = openResult.db;
 
     try {
       // Find the page by UniqueId
-      const page = db.prepare('SELECT * FROM Page WHERE UniqueId = ?').get(pageUniqueId) as
-        | { Id: number }
-        | undefined;
+      const page = await sqliteGet<{ Id: number }>(
+        db,
+        'SELECT * FROM Page WHERE UniqueId = ?',
+        pageUniqueId
+      );
       if (!page) {
         throw new Error(`Page with UniqueId ${pageUniqueId} not found`);
       }
 
       // Get buttons for this page
-      const buttons = db
-        .prepare(
-          `
-        SELECT
-          b.Id, b.Label, b.Message, b.MessageRecordingId, b.UseMessageRecording
-        FROM Button b
-        JOIN ElementReference er ON b.ElementReferenceId = er.Id
-        WHERE er.PageId = ?
-      `
-        )
-        .all(page.Id) as Array<{
+      const buttons = await sqliteAll<{
         Id: number;
         Label: string;
         Message: string | null;
         MessageRecordingId: number | null;
         UseMessageRecording: number | null;
-      }>;
+      }>(
+        db,
+        `
+        SELECT
+          b.Id, b.Label, b.Message, b.MessageRecordingId, b.UseMessageRecording
+        FROM Button b
+        JOIN ElementReference er ON b.ElementReferenceId = er.Id
+        WHERE er.PageId = ?
+      `,
+        page.Id
+      );
 
       return buttons.map((btn) => ({
         id: btn.Id,
@@ -1833,7 +1916,7 @@ class SnapProcessor extends BaseProcessor {
         hasAudio: !!(btn.MessageRecordingId && btn.MessageRecordingId > 0),
       }));
     } finally {
-      db.close();
+      await closeSqliteDatabase(openResult);
     }
   }
 
@@ -1863,7 +1946,11 @@ class SnapProcessor extends BaseProcessor {
    * @returns Promise with validation result
    */
   async validate(filePath: string): Promise<ValidationResult> {
-    return SnapValidator.validateFile(filePath, this.options.fileAdapter);
+    return SnapValidator.validateFile(
+      filePath,
+      this.options.fileAdapter,
+      this.options.sqliteAdapter
+    );
   }
 
   /**
@@ -1872,26 +1959,23 @@ class SnapProcessor extends BaseProcessor {
    * @param filePath - Path to the Snap file
    * @returns Promise resolving to available PageLayouts with their dimensions
    */
-  async getAvailablePageLayouts(filePath: string): Promise<PageLayoutInfo[]> {
-    const { writeBinaryToPath, removePath, pathExists, join } = this.options.fileAdapter;
+  async getAvailablePageLayouts(filePath: string | Buffer): Promise<PageLayoutInfo[]> {
     if (!isNodeRuntime()) {
       throw new Error('getAvailablePageLayouts is only supported in Node.js environments.');
     }
-    const dbPath = typeof filePath === 'string' ? filePath : join(process.cwd(), 'temp.spb');
 
-    if (Buffer.isBuffer(filePath)) {
-      await writeBinaryToPath(dbPath, filePath);
-    }
-
-    let db: any = null;
+    let openResult: SqliteOpenResult | null = null;
     try {
-      const Database = requireBetterSqlite3();
-      db = new Database(dbPath, { readonly: true });
+      openResult = await openSqliteDatabase(filePath, {
+        readonly: true,
+        fileAdapter: this.options.fileAdapter,
+        sqliteAdapter: this.options.sqliteAdapter,
+      });
 
       // Get unique PageLayouts based on PageLayoutSetting (dimensions)
-      const pageLayouts = db
-        .prepare(
-          `
+      const pageLayouts = await sqliteAll<{ Id: number; PageLayoutSetting: string }>(
+        openResult.db,
+        `
           SELECT
             MIN(pl.Id) as Id,
             pl.PageLayoutSetting
@@ -1899,8 +1983,7 @@ class SnapProcessor extends BaseProcessor {
           GROUP BY pl.PageLayoutSetting
           ORDER BY pl.PageLayoutSetting
         `
-        )
-        .all() as Array<{ Id: number; PageLayoutSetting: string }>;
+      );
 
       // Parse the PageLayoutSetting format: "columns,rows,hasScanGroups,?"
       const layouts: PageLayoutInfo[] = pageLayouts.map((pl) => {
@@ -1931,18 +2014,8 @@ class SnapProcessor extends BaseProcessor {
       console.error('[SnapProcessor] Failed to get available page layouts:', error);
       return [];
     } finally {
-      if (db) {
-        db.close();
-      }
-
-      // Clean up temporary file if created from buffer
-      const exists = await pathExists(dbPath);
-      if (Buffer.isBuffer(filePath) && exists) {
-        try {
-          await removePath(dbPath);
-        } catch (e) {
-          console.warn('Failed to clean up temporary file:', e);
-        }
+      if (openResult) {
+        await closeSqliteDatabase(openResult);
       }
     }
   }

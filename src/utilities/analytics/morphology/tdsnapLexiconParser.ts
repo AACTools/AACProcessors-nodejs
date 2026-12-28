@@ -1,7 +1,11 @@
 import { defaultFileAdapter } from '../../../utils/io';
 import type { FileAdapter } from '../../../utils/io';
-import { openSqliteDatabase } from '../../../utils/sqlite';
-import type { SqliteDatabaseAdapter } from '../../../utils/sqlite';
+import {
+  closeSqliteDatabase,
+  defaultSqliteAdapter,
+  openSqliteDatabase,
+} from '../../../utils/sqlite';
+import type { SqliteAdapter, SqliteDatabaseAdapter, SqliteOpenResult } from '../../../utils/sqlite';
 
 export interface TDSnapLexiconForm {
   tag: string;
@@ -26,25 +30,29 @@ interface PosSubclassRow {
 
 export class TDSnapLexiconParser {
   private fileAdapter: FileAdapter;
+  private sqliteAdapter: SqliteAdapter;
 
-  constructor(fileAdapter: FileAdapter = defaultFileAdapter) {
+  constructor(
+    fileAdapter: FileAdapter = defaultFileAdapter,
+    sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
+  ) {
     this.fileAdapter = fileAdapter;
+    this.sqliteAdapter = sqliteAdapter;
   }
 
   async parseDb(dbPath: string, locale?: string): Promise<TDSnapLexiconData> {
     const detectedLocale = locale || this.inferLocale(dbPath);
-    const { db, cleanup } = await openSqliteDatabase(dbPath, {
-      readonly: true,
-      fileAdapter: this.fileAdapter,
-    });
-
+    let result: SqliteOpenResult | null = null;
     try {
-      return this.extractAll(db, detectedLocale);
+      result = await openSqliteDatabase(dbPath, {
+        readonly: true,
+        fileAdapter: this.fileAdapter,
+        sqliteAdapter: this.sqliteAdapter,
+      });
+      return await this.extractAll(result.db, detectedLocale);
     } finally {
-      if (cleanup) {
-        await cleanup();
-      } else {
-        db.close();
+      if (result) {
+        await closeSqliteDatabase(result);
       }
     }
   }
@@ -54,16 +62,16 @@ export class TDSnapLexiconParser {
     return match ? match[1] : 'unknown';
   }
 
-  private extractAll(db: SqliteDatabaseAdapter, locale: string): TDSnapLexiconData {
+  private async extractAll(db: SqliteDatabaseAdapter, locale: string): Promise<TDSnapLexiconData> {
     const words = new Map<string, TDSnapLexiconEntry>();
     const subclassCache = new Map<number, string>();
 
-    const getSubclass = (id: number): string | undefined => {
+    const getSubclass = async (id: number): Promise<string | undefined> => {
       let name = subclassCache.get(id);
       if (name !== undefined) return name;
-      const row = db.prepare('SELECT Name FROM PosSubclass WHERE Id = ?').get(id) as
-        | PosSubclassRow
-        | undefined;
+      const row = (await (
+        await db.prepare('SELECT Name FROM PosSubclass WHERE Id = ?')
+      ).get(id)) as PosSubclassRow | undefined;
       name = row?.Name;
       if (name) {
         subclassCache.set(id, name);
@@ -72,8 +80,8 @@ export class TDSnapLexiconParser {
       return undefined;
     };
 
-    const allWords = db
-      .prepare(
+    const allWords = (await (
+      await db.prepare(
         `SELECT w.Id as wordId, w.Text as text,
                 i.Id as inflectionId, i.LexemeId as lexemeId, i.PosSubclassId as posSubclassId
          FROM Word w
@@ -82,7 +90,7 @@ export class TDSnapLexiconParser {
          WHERE i.PosSubclassId != 0
          ORDER BY w.Text`
       )
-      .all() as Array<{
+    ).all()) as Array<{
       wordId: number;
       text: string;
       inflectionId: number;
@@ -93,7 +101,7 @@ export class TDSnapLexiconParser {
     const lexemeForms = new Map<number, Map<string, string[]>>();
 
     for (const row of allWords) {
-      const tag = getSubclass(row.posSubclassId);
+      const tag = await getSubclass(row.posSubclassId);
       if (!tag) continue;
 
       let formsByTag = lexemeForms.get(row.lexemeId);
