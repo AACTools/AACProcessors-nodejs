@@ -139,7 +139,7 @@
     "email": "will@aactools.co.uk",
     "url": "https://github.com/willwade"
   },
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "publishConfig": {
     "access": "public"
   },
