@@ -1559,6 +1559,9 @@ class SnapProcessor extends BaseProcessor {
       const incrementRefCount = await prepare(
         'UPDATE PageSetData SET RefCount = RefCount + 1 WHERE Id = ?'
       );
+      const insertButton = await prepare(
+        'INSERT INTO Button (Id, Label, Message, NavigatePageId, ElementReferenceId, LibrarySymbolId, PageSetImageId, MessageRecordingId, SerializedMessageSoundMetadata, UseMessageRecording, LabelColor, BackgroundColor, BorderColor, BorderThickness, FontSize, FontFamily, FontStyle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      );
 
       // First pass: create all pages
       for (const page of Object.values(tree.pages)) {
@@ -1691,55 +1694,48 @@ class SnapProcessor extends BaseProcessor {
             }
           }
 
-          const insertButton = await db.prepare(
-            'INSERT INTO Button (Id, Label, Message, NavigatePageId, ElementReferenceId, LibrarySymbolId, PageSetImageId, MessageRecordingId, SerializedMessageSoundMetadata, UseMessageRecording, LabelColor, BackgroundColor, BorderColor, BorderThickness, FontSize, FontFamily, FontStyle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          );
-          try {
-            // Retry logic for SQLite operations
-            let retries = 3;
-            while (retries > 0) {
-              try {
-                await insertButton.run(
-                  buttonIdCounter++,
-                  button.label || '',
-                  button.message || button.label || '',
-                  navigatePageId,
-                  elementRefId,
-                  null, // LibrarySymbolId - not used for embedded images
-                  pageSetImageId, // PageSetImageId - references embedded image in PageSetData
-                  messageRecordingId,
-                  serializedMetadata,
-                  useMessageRecording,
-                  button.style?.fontColor
-                    ? parseInt(button.style.fontColor.replace('#', ''), 16)
-                    : null,
-                  button.style?.backgroundColor
-                    ? parseInt(button.style.backgroundColor.replace('#', ''), 16)
-                    : null,
-                  button.style?.borderColor
-                    ? parseInt(button.style.borderColor.replace('#', ''), 16)
-                    : null,
-                  button.style?.borderWidth,
-                  button.style?.fontSize,
-                  button.style?.fontFamily,
-                  button.style?.fontStyle ? parseInt(button.style.fontStyle) : null
-                );
-                break; // Success
-              } catch (err: any) {
-                if (err.code === 'SQLITE_IOERR' && retries > 1) {
-                  retries--;
-                  // Wait a bit before retrying
-                  const now = Date.now();
-                  while (Date.now() - now < 100) {
-                    /* busy wait */
-                  }
-                } else {
-                  throw err;
+          // Retry logic for SQLite operations
+          let retries = 3;
+          while (retries > 0) {
+            try {
+              await insertButton.run(
+                buttonIdCounter++,
+                button.label || '',
+                button.message || button.label || '',
+                navigatePageId,
+                elementRefId,
+                null, // LibrarySymbolId - not used for embedded images
+                pageSetImageId, // PageSetImageId - references embedded image in PageSetData
+                messageRecordingId,
+                serializedMetadata,
+                useMessageRecording,
+                button.style?.fontColor
+                  ? parseInt(button.style.fontColor.replace('#', ''), 16)
+                  : null,
+                button.style?.backgroundColor
+                  ? parseInt(button.style.backgroundColor.replace('#', ''), 16)
+                  : null,
+                button.style?.borderColor
+                  ? parseInt(button.style.borderColor.replace('#', ''), 16)
+                  : null,
+                button.style?.borderWidth,
+                button.style?.fontSize,
+                button.style?.fontFamily,
+                button.style?.fontStyle ? parseInt(button.style.fontStyle) : null
+              );
+              break; // Success
+            } catch (err: any) {
+              if (err.code === 'SQLITE_IOERR' && retries > 1) {
+                retries--;
+                // Wait a bit before retrying
+                const now = Date.now();
+                while (Date.now() - now < 100) {
+                  /* busy wait */
                 }
+              } else {
+                throw err;
               }
             }
-          } finally {
-            await insertButton.finalize?.();
           }
 
           // Insert ElementPlacement
