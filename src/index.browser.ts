@@ -87,6 +87,11 @@ export function getProcessor(
     ? filePathOrExtension.substring(filePathOrExtension.lastIndexOf('.'))
     : filePathOrExtension;
 
+  // Snap pageset backups use a compound .sub.zip extension.
+  if (/\.sub\.zip$/i.test(filePathOrExtension)) {
+    return new SnapProcessor(null, options);
+  }
+
   // GoTalk NOW share exports keep their book suffix before the archive
   // extension (e.g. "MyBook.gotalk-book.zip"), so match on the name, not the
   // final extension.
@@ -106,7 +111,7 @@ export function getProcessor(
       return new GridsetProcessor(options);
     case '.spb':
     case '.sps':
-      return new SnapProcessor(options);
+      return new SnapProcessor(null, options);
     case '.ce':
       return new TouchChatProcessor(options);
     case '.plist':

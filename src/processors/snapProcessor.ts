@@ -135,41 +135,36 @@ class SnapProcessor extends BaseProcessor {
   }
 
   async loadIntoTree(filePathOrBuffer: ProcessorInput): Promise<AACTree> {
-    const { writeBinaryToPath, removePath, mkTempDir, basename, join } = this.options.fileAdapter;
+    const { basename } = this.options.fileAdapter;
     const tree = new AACTree();
     let dbResult: SqliteOpenResult | null = null;
-    let cleanupTempZip: (() => Promise<void>) | null = null;
 
     try {
       // Handle .sub.zip files (Snap pageset backups containing .sps files)
       let inputFile = filePathOrBuffer;
+      const isSubZipPath =
+        typeof filePathOrBuffer === 'string' &&
+        (basename(filePathOrBuffer).toLowerCase().endsWith('.sub.zip') ||
+          filePathOrBuffer.endsWith('.sub'));
+      const isZipBytes =
+        filePathOrBuffer instanceof Uint8Array &&
+        filePathOrBuffer.length >= 2 &&
+        filePathOrBuffer[0] === 0x50 &&
+        filePathOrBuffer[1] === 0x4b;
 
-      if (typeof filePathOrBuffer === 'string') {
-        const fileName = basename(filePathOrBuffer).toLowerCase();
-        if (fileName.endsWith('.sub.zip') || filePathOrBuffer.endsWith('.sub')) {
-          // Extract .sub.zip to find the embedded .sps file
-          const tempDir = await mkTempDir('snap-sub-');
-          const zip = await this.options.zipAdapter(filePathOrBuffer);
+      if (isSubZipPath || isZipBytes) {
+        const zip = await this.options.zipAdapter(filePathOrBuffer, this.options.fileAdapter);
 
-          // Find the .sps file in the archive
-          const files = zip.listFiles();
-          const spsFile = files.find((f) => f.endsWith('.sps'));
+        // Find the .sps file in the archive
+        const files = zip.listFiles();
+        const spsFile = files.find((f) => f.toLowerCase().endsWith('.sps'));
 
-          if (!spsFile) {
-            await removePath(tempDir, { recursive: true, force: true });
-            throw new Error('No .sps file found in .sub.zip archive');
-          }
-
-          // Extract the .sps file
-          const spsData = await zip.readFile(spsFile);
-          const extractedSpsPath = join(tempDir, basename(spsFile));
-          await writeBinaryToPath(extractedSpsPath, Buffer.from(spsData));
-
-          inputFile = extractedSpsPath;
-          cleanupTempZip = async () => {
-            await removePath(tempDir, { recursive: true, force: true });
-          };
+        if (!spsFile) {
+          throw new Error('No .sps file found in .sub.zip archive');
         }
+
+        // Read the .sps file bytes directly; openSqliteDatabase accepts binary input
+        inputFile = await zip.readFile(spsFile);
       }
 
       dbResult = await openSqliteDatabase(inputFile, {
@@ -886,14 +881,6 @@ class SnapProcessor extends BaseProcessor {
     } finally {
       if (dbResult) {
         await closeSqliteDatabase(dbResult);
-      }
-      // Clean up temporary extracted .sps file from .sub.zip
-      if (cleanupTempZip) {
-        try {
-          await cleanupTempZip();
-        } catch (e) {
-          console.warn('[SnapProcessor] Failed to clean up temporary .sps file:', e);
-        }
       }
     }
   }
