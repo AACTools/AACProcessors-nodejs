@@ -156,7 +156,7 @@ export function getSupportedExtensions(): string[] {
 
 /**
  * Check if a file extension is supported
- * @param extension - File extension to check
+ * @param extension - File extension to check, including the leading dot (e.g. '.sub.zip')
  * @returns True if the extension is supported
  */
 export function isExtensionSupported(extension: string): boolean {

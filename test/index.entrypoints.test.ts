@@ -77,16 +77,34 @@ describe('entrypoint exports', () => {
   });
 
   it('routes Snap .sub and .sub.zip archives with processor options', () => {
-    expect(nodeEntry.getProcessor('example.sub.zip')).toBeInstanceOf(SnapProcessor);
-    expect(browserEntry.getProcessor('example.sub.zip')).toBeInstanceOf(SnapProcessor);
-    expect(nodeEntry.getProcessor('.sub.zip')).toBeInstanceOf(SnapProcessor);
-    expect(browserEntry.getProcessor('.sub.zip')).toBeInstanceOf(SnapProcessor);
-    expect(nodeEntry.getProcessor('sub.zip')).toBeInstanceOf(SnapProcessor);
-    expect(browserEntry.getProcessor('sub.zip')).toBeInstanceOf(SnapProcessor);
-    expect(nodeEntry.getProcessor('example.sub')).toBeInstanceOf(SnapProcessor);
+    const fileAdapter = nodeEntry.defaultFileAdapter;
+    const sqliteAdapter = nodeEntry.defaultSqliteAdapter;
+    const zipAdapter = async () => {
+      throw new Error('zipAdapter should not be invoked during routing');
+    };
+    const options = { fileAdapter, sqliteAdapter, zipAdapter };
+
+    for (const entry of [nodeEntry, browserEntry]) {
+      for (const input of ['example.sub.zip', '.sub.zip', 'sub.zip', 'example.sub']) {
+        const processor = entry.getProcessor(input, options);
+        expect(processor).toBeInstanceOf(SnapProcessor);
+        const processorOptions = (
+          processor as unknown as {
+            options: { fileAdapter: unknown; sqliteAdapter: unknown; zipAdapter: unknown };
+          }
+        ).options;
+        expect(processorOptions.fileAdapter).toBe(fileAdapter);
+        expect(processorOptions.sqliteAdapter).toBe(sqliteAdapter);
+        expect(processorOptions.zipAdapter).toBe(zipAdapter);
+      }
+    }
+
     expect(nodeEntry.isExtensionSupported('.sub.zip')).toBe(true);
     expect(browserEntry.isExtensionSupported('.sub.zip')).toBe(true);
     expect(nodeEntry.isExtensionSupported('.sub')).toBe(true);
     expect(browserEntry.isExtensionSupported('.sub')).toBe(true);
+    // Extension checks require the leading dot, matching getSupportedExtensions().
+    expect(nodeEntry.isExtensionSupported('sub.zip')).toBe(false);
+    expect(browserEntry.isExtensionSupported('sub.zip')).toBe(false);
   });
 });
