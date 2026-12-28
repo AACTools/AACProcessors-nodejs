@@ -686,7 +686,7 @@ class TouchChatProcessor extends BaseProcessor {
         await removePath(outputPath);
       }
 
-      const zip = await this.options.zipAdapter(inputPath);
+      const zip = await this.options.zipAdapter(inputPath, this.options.fileAdapter);
       const entries = getZipEntriesFromAdapter(zip);
       const vocabEntry = entries.find((entry) => entry.entryName.endsWith('.c4v'));
       if (!vocabEntry) {
