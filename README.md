@@ -107,50 +107,6 @@ npm run lint
 npm test
 ```
 
-## Custom file and SQLite adapters
-
-SQLite-backed formats (Snap and TouchChat) use a pluggable `sqliteAdapter`.
-Pass one via processor options to use another SQLite engine, such as Expo
-SQLite, instead of the default `better-sqlite3` / `sql.js` backend:
-
-```ts
-import * as SQLite from 'expo-sqlite';
-import { SnapProcessor, type SqliteAdapter } from '@willwade/aac-processors';
-
-const sqliteAdapter: SqliteAdapter = {
-  async open(input, options) {
-    // For binary inputs, stage the database to a file first (for example with
-    // expo-file-system or the configured fileAdapter).
-    const path = typeof input === 'string' ? input : await stageTempFile(input);
-    const db = await SQLite.openDatabaseAsync(path, {
-      readonly: options?.readonly,
-    });
-    return {
-      db: {
-        prepare: (sql) => ({
-          all: (...params) => db.getAllAsync(sql, ...params),
-          get: (...params) => db.getFirstAsync(sql, ...params),
-          run: async (...params) => {
-            const result = await db.runAsync(sql, ...params);
-            return {
-              lastInsertRowid: result.lastInsertRowId,
-              changes: result.changes,
-            };
-          },
-        }),
-        exec: (sql) => db.execAsync(sql),
-        close: () => db.closeAsync(),
-      },
-    };
-  },
-};
-
-const processor = new SnapProcessor(null, { sqliteAdapter });
-```
-
-Validator classes and helper functions that read SQLite also accept the adapter
-(validator constructors/`validateFile` and helper trailing arguments).
-
 ## Electron Note
 
 `better-sqlite3` is a native dependency. For Electron, rebuild it against the
