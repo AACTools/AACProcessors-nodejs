@@ -12,6 +12,7 @@ import {
   type SqliteDatabaseAdapter,
   type SqliteStatementAdapter,
 } from '../../src/utils/sqlite';
+import { defaultFileAdapter } from '../../src/utils/io';
 
 /**
  * Wrap the default adapter so every operation returns a Promise.
@@ -143,5 +144,27 @@ describe('SqliteAdapter support', () => {
 
     expect(Array.isArray(entries)).toBe(true);
     expect(opens.length).toBe(1);
+  });
+
+  it('cleans up the temporary directory when opening binary input fails', async () => {
+    const removedPaths: string[] = [];
+    const tempDir = '/tmp/aac-sqlite-test-failure';
+    const fileAdapter = {
+      ...defaultFileAdapter,
+      mkTempDir: async () => tempDir,
+      join: (...parts: string[]) => parts.join('/'),
+      writeBinaryToPath: async () => {
+        throw new Error('write failed');
+      },
+      removePath: async (targetPath: string) => {
+        removedPaths.push(targetPath);
+      },
+    };
+
+    await expect(
+      defaultSqliteAdapter.open(new Uint8Array([1, 2, 3]), { fileAdapter })
+    ).rejects.toThrow('write failed');
+
+    expect(removedPaths).toEqual([tempDir]);
   });
 });

@@ -167,26 +167,35 @@ export const defaultSqliteAdapter: SqliteAdapter = {
     }
 
     const tempDir = await mkTempDir('aac-sqlite-');
-    const dbPath = join(tempDir, 'input.sqlite');
-    await writeBinaryToPath(dbPath, data);
+    try {
+      const dbPath = join(tempDir, 'input.sqlite');
+      await writeBinaryToPath(dbPath, data);
 
-    const Database = getBetterSqlite3();
-    const db = new Database(dbPath, {
-      readonly: options.readonly ?? true,
-    });
-    const cleanup = async (): Promise<void> => {
-      try {
-        db.close();
-      } finally {
+      const Database = getBetterSqlite3();
+      const db = new Database(dbPath, {
+        readonly: options.readonly ?? true,
+      });
+      const cleanup = async (): Promise<void> => {
         try {
-          await removePath(tempDir, { recursive: true, force: true });
-        } catch (error) {
-          console.warn('Failed to clean up temporary SQLite files:', error);
+          db.close();
+        } finally {
+          try {
+            await removePath(tempDir, { recursive: true, force: true });
+          } catch (error) {
+            console.warn('Failed to clean up temporary SQLite files:', error);
+          }
         }
-      }
-    };
+      };
 
-    return { db: wrapBetterSqliteDatabase(db), cleanup };
+      return { db: wrapBetterSqliteDatabase(db), cleanup };
+    } catch (error) {
+      try {
+        await removePath(tempDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failures and preserve the original error.
+      }
+      throw error;
+    }
   },
 };
 
