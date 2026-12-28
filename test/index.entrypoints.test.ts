@@ -65,6 +65,10 @@ describe('entrypoint exports', () => {
   it('routes Snap .sub and .sub.zip archives with processor options', () => {
     expect(nodeEntry.getProcessor('example.sub.zip')).toBeInstanceOf(SnapProcessor);
     expect(browserEntry.getProcessor('example.sub.zip')).toBeInstanceOf(SnapProcessor);
+    expect(nodeEntry.getProcessor('.sub.zip')).toBeInstanceOf(SnapProcessor);
+    expect(browserEntry.getProcessor('.sub.zip')).toBeInstanceOf(SnapProcessor);
+    expect(nodeEntry.getProcessor('sub.zip')).toBeInstanceOf(SnapProcessor);
+    expect(browserEntry.getProcessor('sub.zip')).toBeInstanceOf(SnapProcessor);
     expect(nodeEntry.getProcessor('example.sub')).toBeInstanceOf(SnapProcessor);
     expect(nodeEntry.isExtensionSupported('.sub.zip')).toBe(true);
     expect(browserEntry.isExtensionSupported('.sub.zip')).toBe(true);

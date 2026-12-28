@@ -17,7 +17,7 @@ import { BaseProcessor, ProcessorOptions } from './baseProcessor';
  * @param options Optional processor configuration
  */
 export function getProcessor(format: string, options?: ProcessorOptions): BaseProcessor {
-  const normalizedFormat = (format || '').toLowerCase();
+  const normalizedFormat = (format || '').toLowerCase().replace(/^\./, '');
 
   switch (normalizedFormat) {
     case 'opml':

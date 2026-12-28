@@ -88,7 +88,8 @@ export function getProcessor(
     : filePathOrExtension;
 
   // Snap pageset backups use a .sub or compound .sub.zip extension.
-  if (/\.(?:sub\.zip|sub)$/i.test(filePathOrExtension)) {
+  // Accept both path/filename input and extension-only input with or without a leading dot.
+  if (/(?:^|\.)(?:sub\.zip|sub)$/i.test(filePathOrExtension)) {
     return new SnapProcessor(null, options);
   }
 
