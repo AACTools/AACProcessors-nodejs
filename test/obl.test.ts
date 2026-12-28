@@ -90,6 +90,65 @@ describe('OBL Support', () => {
     expect((actionEvent as any).action).toBe(':open_board');
   });
 
+  test('should map DELETE_WORD to :backspace', () => {
+    const entries = [
+      {
+        id: '1',
+        source: 'Grid',
+        content: 'Delete word',
+        occurrences: [
+          {
+            timestamp: new Date('2023-01-01T12:00:00Z'),
+            intent: AACSemanticIntent.DELETE_WORD,
+            category: AACSemanticCategory.COMMUNICATION,
+            type: 'button' as const,
+          },
+        ],
+      },
+    ];
+
+    const obl = OblUtil.fromHistoryEntries(entries as any, 'user1');
+    const event = obl.sessions[0].events[0] as any;
+    expect(event.type).toBe('action');
+    expect(event.action).toBe(':backspace');
+  });
+
+  test('should preserve destination_board_id on OBL action round-trip', () => {
+    const entries = OblUtil.toHistoryEntries(sampleOBL as any);
+    const roundTrip = OblUtil.fromHistoryEntries(entries, 'test-user', 'test-source');
+    const actionEvent = roundTrip.sessions[0].events.find(
+      (e) => e.type === 'action' && (e as any).action === ':open_board'
+    ) as any;
+
+    expect(actionEvent).toBeDefined();
+    expect(actionEvent.destination_board_id).toBe('board-food');
+  });
+
+  test('should use destination_board_id from recorded actions for matching action', () => {
+    const entries = [
+      {
+        id: '1',
+        source: 'OBL',
+        content: ':open_board',
+        occurrences: [
+          {
+            timestamp: new Date('2023-01-01T12:00:00Z'),
+            intent: AACSemanticIntent.NAVIGATE_TO,
+            category: AACSemanticCategory.NAVIGATION,
+            type: 'button' as const,
+            actions: [{ action: ':open_board', destination_board_id: 'board-2' }],
+          },
+        ],
+      },
+    ];
+
+    const obl = OblUtil.fromHistoryEntries(entries as any, 'user1');
+    const event = obl.sessions[0].events[0] as any;
+    expect(event.type).toBe('action');
+    expect(event.action).toBe(':open_board');
+    expect(event.destination_board_id).toBe('board-2');
+  });
+
   test('should use semantic intents for mapping', () => {
     const entries = [
       {

@@ -87,8 +87,8 @@ export function getProcessor(
     ? filePathOrExtension.substring(filePathOrExtension.lastIndexOf('.'))
     : filePathOrExtension;
 
-  // Snap pageset backups use a compound .sub.zip extension.
-  if (/\.sub\.zip$/i.test(filePathOrExtension)) {
+  // Snap pageset backups use a .sub or compound .sub.zip extension.
+  if (/\.(?:sub\.zip|sub)$/i.test(filePathOrExtension)) {
     return new SnapProcessor(null, options);
   }
 
@@ -138,6 +138,8 @@ export function getSupportedExtensions(): string[] {
     '.gridset',
     '.spb',
     '.sps',
+    '.sub.zip',
+    '.sub',
     '.ce',
     '.plist',
     '.grd',

@@ -17,7 +17,7 @@ import {
 import { generateCloneId } from '../utilities/analytics/utils/idGenerator';
 import { SnapValidator } from '../validation/snapValidator';
 import { ValidationResult } from '../validation/validationTypes';
-import { ProcessorInput, getNodeRequire, isNodeRuntime } from '../utils/io';
+import { ProcessorInput, getNodeRequire, isNodeRuntime, toUint8Array } from '../utils/io';
 import {
   closeSqliteDatabase,
   openSqliteDatabase,
@@ -145,12 +145,17 @@ class SnapProcessor extends BaseProcessor {
       const isSubZipPath =
         typeof filePathOrBuffer === 'string' &&
         (basename(filePathOrBuffer).toLowerCase().endsWith('.sub.zip') ||
-          filePathOrBuffer.endsWith('.sub'));
+          basename(filePathOrBuffer).toLowerCase().endsWith('.sub'));
+      const binaryInput =
+        typeof filePathOrBuffer === 'string' ? null : toUint8Array(filePathOrBuffer);
       const isZipBytes =
-        filePathOrBuffer instanceof Uint8Array &&
-        filePathOrBuffer.length >= 2 &&
-        filePathOrBuffer[0] === 0x50 &&
-        filePathOrBuffer[1] === 0x4b;
+        binaryInput !== null &&
+        binaryInput.length >= 4 &&
+        binaryInput[0] === 0x50 &&
+        binaryInput[1] === 0x4b &&
+        ((binaryInput[2] === 0x03 && binaryInput[3] === 0x04) ||
+          (binaryInput[2] === 0x05 && binaryInput[3] === 0x06) ||
+          (binaryInput[2] === 0x07 && binaryInput[3] === 0x08));
 
       if (isSubZipPath || isZipBytes) {
         const zip = await this.options.zipAdapter(filePathOrBuffer, this.options.fileAdapter);

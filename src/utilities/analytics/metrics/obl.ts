@@ -60,6 +60,16 @@ export class OblUtil {
       for (const event of session.events) {
         let content = '';
         const evtAny = event as any;
+        const actions =
+          evtAny.actions ??
+          (evtAny.destination_board_id
+            ? [
+                {
+                  action: evtAny.action,
+                  destination_board_id: evtAny.destination_board_id,
+                },
+              ]
+            : undefined);
         const occurrence: HistoryOccurrence = {
           timestamp: new Date(event.timestamp),
           modeling: event.modeling,
@@ -73,7 +83,7 @@ export class OblUtil {
           spoken: evtAny.spoken,
           vocalization: evtAny.vocalization,
           imageUrl: evtAny.image_url,
-          actions: evtAny.actions,
+          actions,
         };
 
         if (event.type === 'button') {
@@ -179,12 +189,13 @@ export class OblUtil {
             text: entry.content,
           } as OblUtteranceEvent);
         } else if (oblType === 'action') {
+          const actionName = actionStr || entry.content;
           const actionDestination = occ.actions?.find(
-            (a) => a?.destination_board_id
+            (a) => a?.destination_board_id && (!a.action || a.action === actionName)
           )?.destination_board_id;
           events.push({
             ...common,
-            action: actionStr || entry.content,
+            action: actionName,
             destination_board_id: actionDestination || occ.boardId || undefined,
             text: intent === (AACSemanticIntent.SPEAK_TEXT as string) ? entry.content : undefined,
           } as OblActionEvent);

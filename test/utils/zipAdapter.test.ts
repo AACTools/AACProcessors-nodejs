@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import AdmZip from 'adm-zip';
 import { getZipAdapter } from '../../src/utils/zip';
+import { defaultFileAdapter } from '../../src/utils/io';
 
 function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -33,6 +34,35 @@ describe('zip adapter (Node)', () => {
       expect(adapter.listFiles()).toContain('bar.txt');
       const contents = await adapter.readFile('bar.txt');
       expect(Buffer.from(contents).toString('utf8')).toBe('world');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads a zip file path through the configured fileAdapter', async () => {
+    const tempDir = createTempDir('aac-zip-adapter-test-');
+    const zipPath = path.join(tempDir, 'sample.zip');
+    try {
+      const zip = new AdmZip();
+      zip.addFile('baz.txt', Buffer.from('custom', 'utf8'));
+      zip.writeZip(zipPath);
+
+      const readInputs: unknown[] = [];
+      const customFileAdapter = {
+        ...defaultFileAdapter,
+        readBinaryFromInput: async (
+          input: Parameters<typeof defaultFileAdapter.readBinaryFromInput>[0]
+        ) => {
+          readInputs.push(input);
+          return await defaultFileAdapter.readBinaryFromInput(input);
+        },
+      };
+
+      const adapter = await getZipAdapter(zipPath, customFileAdapter);
+      expect(readInputs).toEqual([zipPath]);
+      expect(adapter.listFiles()).toContain('baz.txt');
+      const contents = await adapter.readFile('baz.txt');
+      expect(Buffer.from(contents).toString('utf8')).toBe('custom');
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }

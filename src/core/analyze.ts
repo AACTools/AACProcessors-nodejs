@@ -36,7 +36,9 @@ export function getProcessor(format: string, options?: ProcessorOptions): BasePr
     case 'snap':
     case 'sps': // Snap file extension
     case 'spb': // Snap backup file extension
-      return new SnapProcessor(options);
+    case 'sub': // Snap backup archive extension
+    case 'sub.zip': // Snap backup archive extension (compound)
+      return new SnapProcessor(null, options);
     case 'dot':
       return new DotProcessor(options);
     case 'excel':

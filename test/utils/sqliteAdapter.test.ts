@@ -2,6 +2,8 @@ import path from 'path';
 import { SnapProcessor } from '../../src/processors/snapProcessor';
 import { TouchChatProcessor } from '../../src/processors/touchchatProcessor';
 import { SnapValidator } from '../../src/validation/snapValidator';
+import * as nodeEntry from '../../src/index.node';
+import { getProcessor as getAnalyzeProcessor } from '../../src/core/analyze';
 import { TouchChatValidator } from '../../src/validation/touchChatValidator';
 import { readSnapUsage } from '../../src/processors/snap/helpers';
 import {
@@ -64,6 +66,7 @@ function createAsyncRecordingAdapter(): {
 
 describe('SqliteAdapter support', () => {
   const snapFile = path.join(__dirname, '../assets/snap/example.spb');
+  const subZipFile = path.join(__dirname, '../assets/snap/example.sub.zip');
   const touchchatFile = path.join(__dirname, '../assets/excel/example.ce');
 
   it('uses the provided adapter when loading a Snap file', async () => {
@@ -75,6 +78,28 @@ describe('SqliteAdapter support', () => {
     expect(Object.keys(tree.pages).length).toBeGreaterThan(0);
     expect(opens.length).toBeGreaterThan(0);
     expect(opens[0].readonly).toBe(true);
+  });
+
+  it('forwards sqliteAdapter through getProcessor for Snap formats and .sub.zip', async () => {
+    const { adapter, opens } = createAsyncRecordingAdapter();
+
+    for (const file of [snapFile, subZipFile]) {
+      const processor = nodeEntry.getProcessor(file, { sqliteAdapter: adapter });
+      expect(processor).toBeInstanceOf(SnapProcessor);
+      const tree = await processor.loadIntoTree(file);
+      expect(Object.keys(tree.pages).length).toBeGreaterThan(0);
+    }
+    expect(opens.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('forwards sqliteAdapter through the core analyze getProcessor', async () => {
+    const { adapter, opens } = createAsyncRecordingAdapter();
+
+    const processor = getAnalyzeProcessor('snap', { sqliteAdapter: adapter });
+    const tree = await processor.loadIntoTree(snapFile);
+
+    expect(Object.keys(tree.pages).length).toBeGreaterThan(0);
+    expect(opens.length).toBe(1);
   });
 
   it('uses the provided adapter when loading a TouchChat file from a buffer', async () => {

@@ -61,4 +61,14 @@ describe('entrypoint exports', () => {
     // Plain .zip files stay unsupported (content sniffing is CLI-only).
     expect(() => nodeEntry.getProcessor('plain.zip')).toThrow();
   });
+
+  it('routes Snap .sub and .sub.zip archives with processor options', () => {
+    expect(nodeEntry.getProcessor('example.sub.zip')).toBeInstanceOf(SnapProcessor);
+    expect(browserEntry.getProcessor('example.sub.zip')).toBeInstanceOf(SnapProcessor);
+    expect(nodeEntry.getProcessor('example.sub')).toBeInstanceOf(SnapProcessor);
+    expect(nodeEntry.isExtensionSupported('.sub.zip')).toBe(true);
+    expect(browserEntry.isExtensionSupported('.sub.zip')).toBe(true);
+    expect(nodeEntry.isExtensionSupported('.sub')).toBe(true);
+    expect(browserEntry.isExtensionSupported('.sub')).toBe(true);
+  });
 });
