@@ -135,10 +135,10 @@ abstract class BaseProcessor {
       excludeNavigationButtons: true,
       excludeSystemButtons: true,
       preserveAllButtons: false,
+      fileAdapter: defaultFileAdapter,
+      sqliteAdapter: defaultSqliteAdapter,
+      zipAdapter: getZipAdapter,
       ...options,
-      fileAdapter: options.fileAdapter ?? defaultFileAdapter,
-      sqliteAdapter: options.sqliteAdapter ?? defaultSqliteAdapter,
-      zipAdapter: options.zipAdapter ?? getZipAdapter,
     };
   }
 
