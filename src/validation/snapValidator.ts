@@ -14,6 +14,9 @@ import {
 } from '../utils/sqlite';
 import { parseXmlString } from '../utils/xml';
 
+const SNAP_FILENAME_PATTERN = /(?:^|\.)(?:spb|sps|sub\.zip|sub)$/i;
+const SNAP_BACKUP_FILENAME_PATTERN = /(?:^|\.)(?:sub\.zip|sub)$/i;
+
 /**
  * Validator for Snap files (.spb, .sps)
  * Snap files are zipped packages containing XML configuration
@@ -44,7 +47,7 @@ export class SnapValidator extends BaseValidator {
   // eslint-disable-next-line @typescript-eslint/require-await
   static async identifyFormat(content: any, filename: string): Promise<boolean> {
     const name = filename.toLowerCase();
-    if (/\.(?:spb|sps|sub\.zip|sub)$/i.test(name)) {
+    if (SNAP_FILENAME_PATTERN.test(name)) {
       return true;
     }
 
@@ -74,7 +77,7 @@ export class SnapValidator extends BaseValidator {
     this.reset();
 
     await this.add_check('filename', 'file extension', async () => {
-      if (!/\.(?:spb|sps|sub\.zip|sub)$/i.test(filename)) {
+      if (!SNAP_FILENAME_PATTERN.test(filename)) {
         this.warn('filename should end with .spb, .sps, .sub, or .sub.zip');
       }
     });
@@ -109,7 +112,7 @@ export class SnapValidator extends BaseValidator {
       return this.buildResult(filename, filesize, 'snap');
     }
 
-    if (/(?:^|\.)(?:sub\.zip|sub)$/i.test(filename)) {
+    if (SNAP_BACKUP_FILENAME_PATTERN.test(filename)) {
       await this.add_check('sub_archive', 'Snap backup contains .sps database', async () => {
         this.err('Snap backup archive must contain a .sps database', true);
       });
