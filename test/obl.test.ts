@@ -124,6 +124,40 @@ describe('OBL Support', () => {
     expect(actionEvent.destination_board_id).toBe('board-food');
   });
 
+  test('should preserve destination_board_id when actions is an empty array', () => {
+    const obl = {
+      format: 'open-board-log-0.1',
+      user_id: 'test-user',
+      sessions: [
+        {
+          id: 'session-1',
+          type: 'log' as const,
+          started: '2023-01-01T10:00:00.000Z',
+          ended: '2023-01-01T10:05:00.000Z',
+          events: [
+            {
+              id: 'event-1',
+              type: 'action' as const,
+              timestamp: '2023-01-01T10:02:00.000Z',
+              action: ':open_board',
+              destination_board_id: 'board-empty-actions',
+              actions: [],
+            },
+          ],
+        },
+      ],
+    };
+
+    const entries = OblUtil.toHistoryEntries(obl as any);
+    expect(entries[0].occurrences[0].actions).toEqual([
+      { action: ':open_board', destination_board_id: 'board-empty-actions' },
+    ]);
+
+    const roundTrip = OblUtil.fromHistoryEntries(entries, 'test-user', 'test-source');
+    const actionEvent = roundTrip.sessions[0].events[0] as any;
+    expect(actionEvent.destination_board_id).toBe('board-empty-actions');
+  });
+
   test('should use destination_board_id from recorded actions for matching action', () => {
     const entries = [
       {

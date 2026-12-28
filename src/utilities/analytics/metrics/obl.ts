@@ -60,8 +60,10 @@ export class OblUtil {
       for (const event of session.events) {
         let content = '';
         const evtAny = event as any;
+        const recordedActions =
+          Array.isArray(evtAny.actions) && evtAny.actions.length > 0 ? evtAny.actions : undefined;
         const actions =
-          evtAny.actions ??
+          recordedActions ??
           (evtAny.destination_board_id
             ? [
                 {
