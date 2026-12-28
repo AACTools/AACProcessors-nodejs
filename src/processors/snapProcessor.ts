@@ -26,6 +26,7 @@ import {
   sqliteGet,
   sqliteRun,
   SqliteOpenResult,
+  SqliteStatementAdapter,
   withSqliteTransaction,
 } from '../utils/sqlite';
 
@@ -947,40 +948,57 @@ class SnapProcessor extends BaseProcessor {
           pageColumnsToUse.push('Title');
         }
 
-        const updatePage =
-          pageUpdates.length > 0
-            ? await db.prepare(
-                `UPDATE Page SET ${pageUpdates.join(', ')} WHERE ${pageWhere.join(' OR ')}`
-              )
+        const preparedStatements: SqliteStatementAdapter[] = [];
+        const prepare = async (sql: string): Promise<SqliteStatementAdapter> => {
+          const stmt = await db.prepare(sql);
+          preparedStatements.push(stmt);
+          return stmt;
+        };
+
+        try {
+          const updatePage =
+            pageUpdates.length > 0
+              ? await prepare(
+                  `UPDATE Page SET ${pageUpdates.join(', ')} WHERE ${pageWhere.join(' OR ')}`
+                )
+              : null;
+
+          const updateLabel = buttonColumns.has('Label')
+            ? await prepare('UPDATE Button SET Label = ? WHERE Label = ?')
+            : null;
+          const updateMessage = buttonColumns.has('Message')
+            ? await prepare('UPDATE Button SET Message = ? WHERE Message = ?')
             : null;
 
-        const updateLabel = buttonColumns.has('Label')
-          ? await db.prepare('UPDATE Button SET Label = ? WHERE Label = ?')
-          : null;
-        const updateMessage = buttonColumns.has('Message')
-          ? await db.prepare('UPDATE Button SET Message = ? WHERE Message = ?')
-          : null;
-
-        const entries = Array.from(translations.entries());
-        await withSqliteTransaction(db, async () => {
-          for (const [original, translated] of entries) {
-            if (!translated || translated === original) {
-              continue;
+          const entries = Array.from(translations.entries());
+          await withSqliteTransaction(db, async () => {
+            for (const [original, translated] of entries) {
+              if (!translated || translated === original) {
+                continue;
+              }
+              if (updatePage) {
+                const updateValues: string[] = [];
+                pageColumnsToUse.forEach(() => updateValues.push(translated));
+                pageColumnsToUse.forEach(() => updateValues.push(original));
+                await updatePage.run(...updateValues);
+              }
+              if (updateLabel) {
+                await updateLabel.run(translated, original);
+              }
+              if (updateMessage) {
+                await updateMessage.run(translated, original);
+              }
             }
-            if (updatePage) {
-              const updateValues: string[] = [];
-              pageColumnsToUse.forEach(() => updateValues.push(translated));
-              pageColumnsToUse.forEach(() => updateValues.push(original));
-              await updatePage.run(...updateValues);
-            }
-            if (updateLabel) {
-              await updateLabel.run(translated, original);
-            }
-            if (updateMessage) {
-              await updateMessage.run(translated, original);
+          });
+        } finally {
+          for (const stmt of preparedStatements) {
+            try {
+              await stmt.finalize?.();
+            } catch {
+              // Best-effort statement cleanup; the database is closed below.
             }
           }
-        });
+        }
       } finally {
         await closeSqliteDatabase(openResult);
       }
@@ -1452,8 +1470,14 @@ class SnapProcessor extends BaseProcessor {
       sqliteAdapter: this.options.sqliteAdapter,
     });
     const db = openResult.db;
+    const preparedStatements: SqliteStatementAdapter[] = [];
 
     try {
+      const prepare = async (sql: string): Promise<SqliteStatementAdapter> => {
+        const stmt = await db.prepare(sql);
+        preparedStatements.push(stmt);
+        return stmt;
+      };
       // Create basic Snap database schema (simplified)
       await sqliteExec(
         db,
@@ -1529,10 +1553,10 @@ class SnapProcessor extends BaseProcessor {
 
       const pageIdMap = new Map<string, number>();
       const pageSetDataIdentifierMap = new Map<string, number>();
-      const insertPageSetData = await db.prepare(
+      const insertPageSetData = await prepare(
         'INSERT INTO PageSetData (Id, Identifier, Data, RefCount) VALUES (?, ?, ?, ?)'
       );
-      const incrementRefCount = await db.prepare(
+      const incrementRefCount = await prepare(
         'UPDATE PageSetData SET RefCount = RefCount + 1 WHERE Id = ?'
       );
 
@@ -1596,10 +1620,6 @@ class SnapProcessor extends BaseProcessor {
             const targetId = button.semanticAction.targetId || button.targetPageId;
             navigatePageId = targetId ? pageIdMap.get(targetId) || null : null;
           }
-
-          const insertButton = await db.prepare(
-            'INSERT INTO Button (Id, Label, Message, NavigatePageId, ElementReferenceId, LibrarySymbolId, PageSetImageId, MessageRecordingId, SerializedMessageSoundMetadata, UseMessageRecording, LabelColor, BackgroundColor, BorderColor, BorderThickness, FontSize, FontFamily, FontStyle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          );
 
           const audio = button.audioRecording;
           let messageRecordingId: number | null = null;
@@ -1671,48 +1691,55 @@ class SnapProcessor extends BaseProcessor {
             }
           }
 
-          // Retry logic for SQLite operations
-          let retries = 3;
-          while (retries > 0) {
-            try {
-              await insertButton.run(
-                buttonIdCounter++,
-                button.label || '',
-                button.message || button.label || '',
-                navigatePageId,
-                elementRefId,
-                null, // LibrarySymbolId - not used for embedded images
-                pageSetImageId, // PageSetImageId - references embedded image in PageSetData
-                messageRecordingId,
-                serializedMetadata,
-                useMessageRecording,
-                button.style?.fontColor
-                  ? parseInt(button.style.fontColor.replace('#', ''), 16)
-                  : null,
-                button.style?.backgroundColor
-                  ? parseInt(button.style.backgroundColor.replace('#', ''), 16)
-                  : null,
-                button.style?.borderColor
-                  ? parseInt(button.style.borderColor.replace('#', ''), 16)
-                  : null,
-                button.style?.borderWidth,
-                button.style?.fontSize,
-                button.style?.fontFamily,
-                button.style?.fontStyle ? parseInt(button.style.fontStyle) : null
-              );
-              break; // Success
-            } catch (err: any) {
-              if (err.code === 'SQLITE_IOERR' && retries > 1) {
-                retries--;
-                // Wait a bit before retrying
-                const now = Date.now();
-                while (Date.now() - now < 100) {
-                  /* busy wait */
+          const insertButton = await db.prepare(
+            'INSERT INTO Button (Id, Label, Message, NavigatePageId, ElementReferenceId, LibrarySymbolId, PageSetImageId, MessageRecordingId, SerializedMessageSoundMetadata, UseMessageRecording, LabelColor, BackgroundColor, BorderColor, BorderThickness, FontSize, FontFamily, FontStyle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          );
+          try {
+            // Retry logic for SQLite operations
+            let retries = 3;
+            while (retries > 0) {
+              try {
+                await insertButton.run(
+                  buttonIdCounter++,
+                  button.label || '',
+                  button.message || button.label || '',
+                  navigatePageId,
+                  elementRefId,
+                  null, // LibrarySymbolId - not used for embedded images
+                  pageSetImageId, // PageSetImageId - references embedded image in PageSetData
+                  messageRecordingId,
+                  serializedMetadata,
+                  useMessageRecording,
+                  button.style?.fontColor
+                    ? parseInt(button.style.fontColor.replace('#', ''), 16)
+                    : null,
+                  button.style?.backgroundColor
+                    ? parseInt(button.style.backgroundColor.replace('#', ''), 16)
+                    : null,
+                  button.style?.borderColor
+                    ? parseInt(button.style.borderColor.replace('#', ''), 16)
+                    : null,
+                  button.style?.borderWidth,
+                  button.style?.fontSize,
+                  button.style?.fontFamily,
+                  button.style?.fontStyle ? parseInt(button.style.fontStyle) : null
+                );
+                break; // Success
+              } catch (err: any) {
+                if (err.code === 'SQLITE_IOERR' && retries > 1) {
+                  retries--;
+                  // Wait a bit before retrying
+                  const now = Date.now();
+                  while (Date.now() - now < 100) {
+                    /* busy wait */
+                  }
+                } else {
+                  throw err;
                 }
-              } else {
-                throw err;
               }
             }
+          } finally {
+            await insertButton.finalize?.();
           }
 
           // Insert ElementPlacement
@@ -1747,6 +1774,13 @@ class SnapProcessor extends BaseProcessor {
         tree.metadata?.hasGlobalToolbar ? tree.metadata.toolbarId || null : null
       );
     } finally {
+      for (const stmt of preparedStatements) {
+        try {
+          await stmt.finalize?.();
+        } catch {
+          // Best-effort statement cleanup; the database is closed below.
+        }
+      }
       await closeSqliteDatabase(openResult);
     }
   }

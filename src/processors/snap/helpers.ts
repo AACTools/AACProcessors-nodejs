@@ -10,6 +10,8 @@ import {
   closeSqliteDatabase,
   defaultSqliteAdapter,
   openSqliteDatabase,
+  sqliteAll,
+  sqliteGet,
   SqliteAdapter,
   SqliteOpenResult,
 } from '../../utils/sqlite';
@@ -118,9 +120,11 @@ export async function openImage(
     const db = result.db;
 
     // Query PageSetData for the symbol
-    const row = (await (
-      await db.prepare('SELECT Id, Identifier, Data FROM PageSetData WHERE Identifier = ?')
-    ).get(entryPath)) as { Id: number; Identifier: string; Data: Buffer } | undefined;
+    const row = await sqliteGet<{ Id: number; Identifier: string; Data: Buffer }>(
+      db,
+      'SELECT Id, Identifier, Data FROM PageSetData WHERE Identifier = ?',
+      entryPath
+    );
 
     if (row && row.Data && row.Data.length > 0) {
       // Snap files can store different types of image data:
@@ -364,16 +368,22 @@ export async function readSnapUsage(
     });
     const db = result.db;
 
-    const tableCheck = (await (
-      await db.prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('ButtonUsage','Button')"
-      )
-    ).all()) as unknown[];
+    const tableCheck = await sqliteAll<unknown>(
+      db,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('ButtonUsage','Button')"
+    );
     if (tableCheck.length < 2) return [];
 
-    const rows = (await (
-      await db.prepare(
-        `
+    const rows = await sqliteAll<{
+      ButtonId?: string;
+      TickValue?: number | bigint;
+      Modeling?: number;
+      AccessMethod?: number;
+      Label?: string;
+      Message?: string;
+    }>(
+      db,
+      `
       SELECT
         bu.ButtonUniqueId as ButtonId,
         bu.Timestamp as TickValue,
@@ -386,15 +396,7 @@ export async function readSnapUsage(
       WHERE bu.Timestamp IS NOT NULL
       ORDER BY bu.Timestamp ASC
     `
-      )
-    ).all()) as Array<{
-      ButtonId?: string;
-      TickValue?: number | bigint;
-      Modeling?: number;
-      AccessMethod?: number;
-      Label?: string;
-      Message?: string;
-    }>;
+    );
 
     const events = new Map<string, SnapUsageEntry>();
 

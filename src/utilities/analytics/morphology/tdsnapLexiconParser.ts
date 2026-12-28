@@ -4,6 +4,8 @@ import {
   closeSqliteDatabase,
   defaultSqliteAdapter,
   openSqliteDatabase,
+  sqliteAll,
+  sqliteGet,
 } from '../../../utils/sqlite';
 import type { SqliteAdapter, SqliteDatabaseAdapter, SqliteOpenResult } from '../../../utils/sqlite';
 
@@ -69,9 +71,11 @@ export class TDSnapLexiconParser {
     const getSubclass = async (id: number): Promise<string | undefined> => {
       let name = subclassCache.get(id);
       if (name !== undefined) return name;
-      const row = (await (
-        await db.prepare('SELECT Name FROM PosSubclass WHERE Id = ?')
-      ).get(id)) as PosSubclassRow | undefined;
+      const row = await sqliteGet<PosSubclassRow>(
+        db,
+        'SELECT Name FROM PosSubclass WHERE Id = ?',
+        id
+      );
       name = row?.Name;
       if (name) {
         subclassCache.set(id, name);
@@ -80,23 +84,22 @@ export class TDSnapLexiconParser {
       return undefined;
     };
 
-    const allWords = (await (
-      await db.prepare(
-        `SELECT w.Id as wordId, w.Text as text,
-                i.Id as inflectionId, i.LexemeId as lexemeId, i.PosSubclassId as posSubclassId
-         FROM Word w
-         JOIN Spelling s ON s.WordId = w.Id
-         JOIN Inflection i ON i.Id = s.InflectionId
-         WHERE i.PosSubclassId != 0
-         ORDER BY w.Text`
-      )
-    ).all()) as Array<{
+    const allWords = await sqliteAll<{
       wordId: number;
       text: string;
       inflectionId: number;
       lexemeId: number;
       posSubclassId: number;
-    }>;
+    }>(
+      db,
+      `SELECT w.Id as wordId, w.Text as text,
+              i.Id as inflectionId, i.LexemeId as lexemeId, i.PosSubclassId as posSubclassId
+       FROM Word w
+       JOIN Spelling s ON s.WordId = w.Id
+       JOIN Inflection i ON i.Id = s.InflectionId
+       WHERE i.PosSubclassId != 0
+       ORDER BY w.Text`
+    );
 
     const lexemeForms = new Map<number, Map<string, string[]>>();
 

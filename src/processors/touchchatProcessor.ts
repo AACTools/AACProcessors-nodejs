@@ -34,6 +34,7 @@ import {
   sqliteGet,
   sqliteRun,
   SqliteOpenResult,
+  SqliteStatementAdapter,
   withSqliteTransaction,
 } from '../utils/sqlite';
 import { getZipEntriesFromAdapter } from './gridset';
@@ -718,41 +719,58 @@ class TouchChatProcessor extends BaseProcessor {
           const pageColumns = await getColumns('pages');
           const buttonColumns = await getColumns('buttons');
 
-          const updatePageResourceName = resourceColumns.has('name')
-            ? await db.prepare(
-                'UPDATE resources SET name = ? WHERE name = ? AND id IN (SELECT resource_id FROM pages)'
-              )
-            : null;
-          const updatePageName = pageColumns.has('name')
-            ? await db.prepare('UPDATE pages SET name = ? WHERE name = ?')
-            : null;
-          const updateButtonLabel = buttonColumns.has('label')
-            ? await db.prepare('UPDATE buttons SET label = ? WHERE label = ?')
-            : null;
-          const updateButtonMessage = buttonColumns.has('message')
-            ? await db.prepare('UPDATE buttons SET message = ? WHERE message = ?')
-            : null;
+          const preparedStatements: SqliteStatementAdapter[] = [];
+          const prepare = async (sql: string): Promise<SqliteStatementAdapter> => {
+            const stmt = await db.prepare(sql);
+            preparedStatements.push(stmt);
+            return stmt;
+          };
 
-          const entriesToUpdate = Array.from(translations.entries());
-          await withSqliteTransaction(db, async () => {
-            for (const [original, translated] of entriesToUpdate) {
-              if (!translated || translated === original) {
-                continue;
+          try {
+            const updatePageResourceName = resourceColumns.has('name')
+              ? await prepare(
+                  'UPDATE resources SET name = ? WHERE name = ? AND id IN (SELECT resource_id FROM pages)'
+                )
+              : null;
+            const updatePageName = pageColumns.has('name')
+              ? await prepare('UPDATE pages SET name = ? WHERE name = ?')
+              : null;
+            const updateButtonLabel = buttonColumns.has('label')
+              ? await prepare('UPDATE buttons SET label = ? WHERE label = ?')
+              : null;
+            const updateButtonMessage = buttonColumns.has('message')
+              ? await prepare('UPDATE buttons SET message = ? WHERE message = ?')
+              : null;
+
+            const entriesToUpdate = Array.from(translations.entries());
+            await withSqliteTransaction(db, async () => {
+              for (const [original, translated] of entriesToUpdate) {
+                if (!translated || translated === original) {
+                  continue;
+                }
+                if (updatePageResourceName) {
+                  await updatePageResourceName.run(translated, original);
+                }
+                if (updatePageName) {
+                  await updatePageName.run(translated, original);
+                }
+                if (updateButtonLabel) {
+                  await updateButtonLabel.run(translated, original);
+                }
+                if (updateButtonMessage) {
+                  await updateButtonMessage.run(translated, original);
+                }
               }
-              if (updatePageResourceName) {
-                await updatePageResourceName.run(translated, original);
-              }
-              if (updatePageName) {
-                await updatePageName.run(translated, original);
-              }
-              if (updateButtonLabel) {
-                await updateButtonLabel.run(translated, original);
-              }
-              if (updateButtonMessage) {
-                await updateButtonMessage.run(translated, original);
+            });
+          } finally {
+            for (const stmt of preparedStatements) {
+              try {
+                await stmt.finalize?.();
+              } catch {
+                // Best-effort statement cleanup; the database is closed below.
               }
             }
-          });
+          }
         } finally {
           await closeSqliteDatabase(openResult);
         }

@@ -21,6 +21,7 @@ import {
   closeSqliteDatabase,
   defaultSqliteAdapter,
   openSqliteDatabase,
+  sqliteAll,
   SqliteAdapter,
   SqliteOpenResult,
 } from '../../utils/sqlite';
@@ -450,9 +451,16 @@ export async function readGrid3History(
       sqliteAdapter,
     });
     const db = result.db;
-    const rows = (await (
-      await db.prepare(
-        `
+    const rows = await sqliteAll<{
+      PhraseId: number;
+      TextValue?: string;
+      ContentXml?: string;
+      TickValue?: number | bigint;
+      Latitude?: number;
+      Longitude?: number;
+    }>(
+      db,
+      `
       SELECT p.Id as PhraseId,
              p.Text as TextValue,
              p.Content as ContentXml,
@@ -464,15 +472,7 @@ export async function readGrid3History(
       WHERE ph.Timestamp <> 0
       ORDER BY ph.Timestamp ASC
     `
-      )
-    ).all()) as Array<{
-      PhraseId: number;
-      TextValue?: string;
-      ContentXml?: string;
-      TickValue?: number | bigint;
-      Latitude?: number;
-      Longitude?: number;
-    }>;
+    );
 
     const events = new Map<number, Grid3HistoryEntry>();
 

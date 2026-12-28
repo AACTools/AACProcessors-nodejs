@@ -14,6 +14,8 @@ import {
 import {
   closeSqliteDatabase,
   openSqliteDatabase,
+  sqliteAll,
+  sqliteGet,
   SqliteAdapter,
   SqliteOpenResult,
 } from '../utils/sqlite';
@@ -364,9 +366,10 @@ export class TouchChatValidator extends BaseValidator {
         });
         const db = result.db;
 
-        const tableRows = (await (
-          await db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-        ).all()) as Array<{ name: string }>;
+        const tableRows = await sqliteAll<{ name: string }>(
+          db,
+          "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        );
         const tables = new Set(tableRows.map((row) => row.name));
 
         const requiredTables = [
@@ -382,33 +385,25 @@ export class TouchChatValidator extends BaseValidator {
           this.err(`Missing required TouchChat tables: ${missingTables.join(', ')}`);
         }
 
-        const resourcesRows = (await (
-          await db.prepare('PRAGMA table_info(resources)')
-        ).all()) as Array<{ name: string }>;
+        const resourcesRows = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(resources)');
         const resourcesCols = new Set(resourcesRows.map((row) => row.name));
         if (!resourcesCols.has('id') || !resourcesCols.has('name')) {
           this.err('resources table missing id/name columns');
         }
 
-        const pagesRows = (await (await db.prepare('PRAGMA table_info(pages)')).all()) as Array<{
-          name: string;
-        }>;
+        const pagesRows = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(pages)');
         const pagesCols = new Set(pagesRows.map((row) => row.name));
         if (!pagesCols.has('id') || !pagesCols.has('resource_id')) {
           this.err('pages table missing id/resource_id columns');
         }
 
-        const buttonsRows = (await (
-          await db.prepare('PRAGMA table_info(buttons)')
-        ).all()) as Array<{ name: string }>;
+        const buttonsRows = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(buttons)');
         const buttonsCols = new Set(buttonsRows.map((row) => row.name));
         if (!buttonsCols.has('id') || !buttonsCols.has('resource_id')) {
           this.err('buttons table missing id/resource_id columns');
         }
 
-        const pageCount = (await (await db.prepare('SELECT COUNT(*) as c FROM pages')).get()) as {
-          c: number;
-        };
+        const pageCount = await sqliteGet<{ c: number }>(db, 'SELECT COUNT(*) as c FROM pages');
         if (!pageCount || pageCount.c === 0) {
           this.warn('TouchChat database has no pages');
         }

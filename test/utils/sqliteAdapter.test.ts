@@ -8,6 +8,9 @@ import { TouchChatValidator } from '../../src/validation/touchChatValidator';
 import { readSnapUsage } from '../../src/processors/snap/helpers';
 import {
   defaultSqliteAdapter,
+  sqliteAll,
+  sqliteGet,
+  sqliteRun,
   type SqliteAdapter,
   type SqliteDatabaseAdapter,
   type SqliteStatementAdapter,
@@ -36,6 +39,9 @@ function createAsyncRecordingAdapter(): {
         },
         async run(...params: unknown[]) {
           return await stmt.run(...params);
+        },
+        async finalize() {
+          await stmt.finalize?.();
         },
       };
     },
@@ -166,5 +172,50 @@ describe('SqliteAdapter support', () => {
     ).rejects.toThrow('write failed');
 
     expect(removedPaths).toEqual([tempDir]);
+  });
+
+  it('finalizes prepared statements in sqlite helpers', async () => {
+    let finalized = 0;
+    const statement: SqliteStatementAdapter = {
+      all: async () => [],
+      get: async () => undefined,
+      run: async () => ({ lastInsertRowid: 1 }),
+      finalize: async () => {
+        finalized += 1;
+      },
+    };
+    const db: SqliteDatabaseAdapter = {
+      prepare: async () => statement,
+      exec: async () => {},
+      close: async () => {},
+    };
+
+    await sqliteAll(db, 'SELECT 1');
+    await sqliteGet(db, 'SELECT 1');
+    await sqliteRun(db, 'INSERT INTO t DEFAULT VALUES');
+
+    expect(finalized).toBe(3);
+  });
+
+  it('finalizes prepared statements when a query throws', async () => {
+    let finalized = 0;
+    const statement: SqliteStatementAdapter = {
+      all: async () => {
+        throw new Error('query failed');
+      },
+      get: async () => undefined,
+      run: async () => undefined,
+      finalize: async () => {
+        finalized += 1;
+      },
+    };
+    const db: SqliteDatabaseAdapter = {
+      prepare: async () => statement,
+      exec: async () => {},
+      close: async () => {},
+    };
+
+    await expect(sqliteAll(db, 'SELECT 1')).rejects.toThrow('query failed');
+    expect(finalized).toBe(1);
   });
 });

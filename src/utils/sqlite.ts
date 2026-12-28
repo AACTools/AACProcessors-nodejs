@@ -6,7 +6,14 @@ export type SqliteMaybePromise<T> = T | Promise<T>;
 export interface SqliteStatementAdapter {
   all(...params: unknown[]): SqliteMaybePromise<any[]>;
   get(...params: unknown[]): SqliteMaybePromise<any>;
+  /**
+   * Execute the statement. Callers performing inserts (for example
+   * `SnapProcessor.addAudioToButton`) expect a result containing
+   * `lastInsertRowid`.
+   */
   run(...params: unknown[]): SqliteMaybePromise<any>;
+  /** Release any native resources held by the prepared statement. */
+  finalize?(): SqliteMaybePromise<void>;
 }
 
 export interface SqliteDatabaseAdapter {
@@ -72,7 +79,8 @@ async function getSqlJsBrowser(): Promise<SqlJsStatic> {
 
 function createSqlJsAdapter(db: {
   prepare: (sql: string) => any;
-  exec: (sql: string) => void;
+  exec: (sql: string) => { values?: unknown[][] }[];
+  getRowsModified: () => number;
   close: () => void;
 }): SqliteDatabaseAdapter {
   return {
@@ -80,33 +88,53 @@ function createSqlJsAdapter(db: {
       return {
         all(...params: unknown[]): any[] {
           const stmt = db.prepare(sql);
-          if (params.length > 0) {
-            stmt.bind(params);
+          try {
+            if (params.length > 0) {
+              stmt.bind(params);
+            }
+            const rows: any[] = [];
+            while (stmt.step()) {
+              rows.push(stmt.getAsObject() as Record<string, unknown>);
+            }
+            return rows;
+          } finally {
+            stmt.free();
           }
-          const rows: any[] = [];
-          while (stmt.step()) {
-            rows.push(stmt.getAsObject() as Record<string, unknown>);
-          }
-          stmt.free();
-          return rows;
         },
         get(...params: unknown[]): any {
           const stmt = db.prepare(sql);
-          if (params.length > 0) {
-            stmt.bind(params);
+          try {
+            if (params.length > 0) {
+              stmt.bind(params);
+            }
+            return stmt.step() ? stmt.getAsObject() : undefined;
+          } finally {
+            stmt.free();
           }
-          const row = stmt.step() ? stmt.getAsObject() : undefined;
-          stmt.free();
-          return row;
         },
         run(...params: unknown[]): any {
           const stmt = db.prepare(sql);
-          if (params.length > 0) {
-            stmt.bind(params);
+          try {
+            if (params.length > 0) {
+              stmt.bind(params);
+            }
+            stmt.step();
+          } finally {
+            stmt.free();
           }
-          stmt.step();
-          stmt.free();
-          return undefined;
+          const result = db.exec('SELECT last_insert_rowid() AS id');
+          const rawRowId = result[0]?.values?.[0]?.[0];
+          const lastInsertRowid =
+            typeof rawRowId === 'number'
+              ? rawRowId
+              : rawRowId === null || rawRowId === undefined
+                ? undefined
+                : Number(rawRowId);
+          return {
+            changes: db.getRowsModified(),
+            lastInsertRowid,
+            lastInsertRowId: lastInsertRowid,
+          };
         },
       };
     },
@@ -232,7 +260,11 @@ export async function sqliteAll<T = any>(
   ...params: unknown[]
 ): Promise<T[]> {
   const stmt = await db.prepare(sql);
-  return (await stmt.all(...params)) as T[];
+  try {
+    return (await stmt.all(...params)) as T[];
+  } finally {
+    await stmt.finalize?.();
+  }
 }
 
 export async function sqliteGet<T = any>(
@@ -241,7 +273,11 @@ export async function sqliteGet<T = any>(
   ...params: unknown[]
 ): Promise<T | undefined> {
   const stmt = await db.prepare(sql);
-  return (await stmt.get(...params)) as T | undefined;
+  try {
+    return (await stmt.get(...params)) as T | undefined;
+  } finally {
+    await stmt.finalize?.();
+  }
 }
 
 export async function sqliteRun(
@@ -250,7 +286,11 @@ export async function sqliteRun(
   ...params: unknown[]
 ): Promise<any> {
   const stmt = await db.prepare(sql);
-  return await stmt.run(...params);
+  try {
+    return await stmt.run(...params);
+  } finally {
+    await stmt.finalize?.();
+  }
 }
 
 export async function sqliteExec(db: SqliteDatabaseAdapter, sql: string): Promise<void> {

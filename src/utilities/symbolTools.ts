@@ -4,6 +4,8 @@ import {
   closeSqliteDatabase,
   defaultSqliteAdapter,
   openSqliteDatabase,
+  sqliteAll,
+  sqliteGet,
   SqliteAdapter,
   SqliteOpenResult,
 } from '../utils/sqlite';
@@ -47,11 +49,10 @@ export class SnapSymbolExtractor extends SymbolExtractor {
     let result: SqliteOpenResult | null = null;
     try {
       result = await openSqliteDatabase(filePath, { readonly: true, sqliteAdapter });
-      const rows = (await (
-        await result.db.prepare(
-          'SELECT DISTINCT LibrarySymbolId FROM Button WHERE LibrarySymbolId IS NOT NULL'
-        )
-      ).all()) as { LibrarySymbolId: number }[];
+      const rows = await sqliteAll<{ LibrarySymbolId: number }>(
+        result.db,
+        'SELECT DISTINCT LibrarySymbolId FROM Button WHERE LibrarySymbolId IS NOT NULL'
+      );
       return rows.map((row) => String(row.LibrarySymbolId));
     } finally {
       if (result) {
@@ -73,9 +74,7 @@ export class SnapSymbolResolver extends SymbolResolver {
         sqliteAdapter: this.sqliteAdapter,
       });
       const query = 'SELECT ImageData FROM Symbol WHERE Id = ?';
-      row = (await (await result.db.prepare(query)).get(symbolRef)) as
-        | { ImageData: Buffer }
-        | undefined;
+      row = await sqliteGet<{ ImageData: Buffer }>(result.db, query, symbolRef);
     } finally {
       if (result) {
         await closeSqliteDatabase(result);

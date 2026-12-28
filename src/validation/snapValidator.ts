@@ -7,6 +7,8 @@ import { defaultFileAdapter, FileAdapter, getBasename, toUint8Array } from '../u
 import {
   closeSqliteDatabase,
   openSqliteDatabase,
+  sqliteAll,
+  sqliteGet,
   SqliteAdapter,
   SqliteOpenResult,
 } from '../utils/sqlite';
@@ -220,9 +222,10 @@ export class SnapValidator extends BaseValidator {
         });
         const db = result.db;
 
-        const tableRows = (await (
-          await db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-        ).all()) as Array<{ name: string }>;
+        const tableRows = await sqliteAll<{ name: string }>(
+          db,
+          "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        );
         const tables = new Set(tableRows.map((row) => row.name));
 
         const requiredTables = [
@@ -237,9 +240,7 @@ export class SnapValidator extends BaseValidator {
           this.err(`Missing required Snap tables: ${missingTables.join(', ')}`);
         }
 
-        const pageColumns = (await (await db.prepare('PRAGMA table_info(Page)')).all()) as Array<{
-          name: string;
-        }>;
+        const pageColumns = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(Page)');
         const pageColumnNames = new Set(pageColumns.map((c) => c.name));
         if (!pageColumnNames.has('UniqueId')) {
           this.err('Page table missing UniqueId column');
@@ -248,27 +249,22 @@ export class SnapValidator extends BaseValidator {
           this.err('Page table missing Name/Title columns');
         }
 
-        const buttonColumns = (await (
-          await db.prepare('PRAGMA table_info(Button)')
-        ).all()) as Array<{ name: string }>;
+        const buttonColumns = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(Button)');
         const buttonColumnNames = new Set(buttonColumns.map((c) => c.name));
         if (!buttonColumnNames.has('Label') && !buttonColumnNames.has('Message')) {
           this.err('Button table missing Label/Message columns');
         }
 
-        const pageCount = (await (await db.prepare('SELECT COUNT(*) as c FROM Page')).get()) as {
-          c: number;
-        };
+        const pageCount = await sqliteGet<{ c: number }>(db, 'SELECT COUNT(*) as c FROM Page');
         if (!pageCount || pageCount.c === 0) {
           this.warn('Snap database has no pages');
         }
 
         if (tables.has('PageSetData')) {
-          const dataCount = (await (
-            await db.prepare('SELECT COUNT(*) as c FROM PageSetData')
-          ).get()) as {
-            c: number;
-          };
+          const dataCount = await sqliteGet<{ c: number }>(
+            db,
+            'SELECT COUNT(*) as c FROM PageSetData'
+          );
           if (!dataCount || dataCount.c === 0) {
             this.warn('Snap database has no PageSetData assets (images/audio may be missing)');
           }
