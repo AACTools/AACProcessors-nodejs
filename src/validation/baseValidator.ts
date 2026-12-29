@@ -23,12 +23,13 @@ export abstract class BaseValidator {
 
   constructor(options: ValidationOptions = {}) {
     this._options = {
-      includeWarnings: options.includeWarnings ?? true,
-      stopOnBlocker: options.stopOnBlocker ?? true,
-      customRules: options.customRules || [],
-      fileAdapter: options.fileAdapter ?? defaultFileAdapter,
-      sqliteAdapter: options.sqliteAdapter ?? defaultSqliteAdapter,
-      zipAdapter: options.zipAdapter ?? getZipAdapter,
+      includeWarnings: true,
+      stopOnBlocker: true,
+      customRules: [],
+      fileAdapter: defaultFileAdapter,
+      sqliteAdapter: defaultSqliteAdapter,
+      zipAdapter: getZipAdapter,
+      ...options,
     };
     this.reset();
   }
