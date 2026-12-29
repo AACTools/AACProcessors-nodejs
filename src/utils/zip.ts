@@ -26,10 +26,8 @@ export async function getZipAdapter(
     const AdmZip = getNodeRequire()('adm-zip') as typeof import('adm-zip');
     const zip =
       input === undefined
-        ? new AdmZip(input)
-        : typeof input === 'string'
-          ? new AdmZip(input)
-          : new AdmZip(Buffer.from(await adapter.readBinaryFromInput(input)));
+        ? new AdmZip()
+        : new AdmZip(Buffer.from(await adapter.readBinaryFromInput(input)));
     return {
       listFiles: (): string[] => {
         return zip

@@ -69,6 +69,20 @@ describe('SnapProcessor', () => {
     expect(pageIds.length).toBeGreaterThan(0);
   });
 
+  it('should handle .sub.zip binary input as Buffer and ArrayBuffer', async () => {
+    const bytes = fs.readFileSync(exampleSubZipFile);
+    const arrayBuffer = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength
+    ) as ArrayBuffer;
+
+    for (const input of [bytes, arrayBuffer]) {
+      const processor = new SnapProcessor();
+      const tree: AACTree = await processor.loadIntoTree(input);
+      expect(Object.keys(tree.pages).length).toBeGreaterThan(0);
+    }
+  });
+
   describe('Error Handling', () => {
     it('should throw error for non-existent file', async () => {
       const processor = new SnapProcessor();

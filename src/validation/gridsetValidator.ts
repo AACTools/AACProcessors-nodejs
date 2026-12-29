@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 import { BaseValidator } from './baseValidator';
-import { ValidationResult } from './validationTypes';
+import { ValidationOptions, ValidationResult } from './validationTypes';
 import {
   decodeText,
   defaultFileAdapter,
@@ -16,8 +16,8 @@ import { parseXmlString } from '../utils/xml';
  * Validator for Grid3/Smartbox Gridset files (.gridset, .gridsetx)
  */
 export class GridsetValidator extends BaseValidator {
-  constructor() {
-    super();
+  constructor(options?: ValidationOptions) {
+    super(options);
   }
 
   /**

@@ -1,4 +1,5 @@
 import { defaultFileAdapter } from '../utils/io';
+import { defaultSqliteAdapter } from '../utils/sqlite';
 import { getZipAdapter } from '../utils/zip';
 import {
   ValidationError,
@@ -22,10 +23,11 @@ export abstract class BaseValidator {
 
   constructor(options: ValidationOptions = {}) {
     this._options = {
-      includeWarnings: options.includeWarnings ?? true,
-      stopOnBlocker: options.stopOnBlocker ?? true,
-      customRules: options.customRules || [],
+      includeWarnings: true,
+      stopOnBlocker: true,
+      customRules: [],
       fileAdapter: defaultFileAdapter,
+      sqliteAdapter: defaultSqliteAdapter,
       zipAdapter: getZipAdapter,
       ...options,
     };
