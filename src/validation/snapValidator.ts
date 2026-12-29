@@ -1,9 +1,19 @@
 /* eslint-disable @typescript-eslint/require-await */
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
-import JSZip from 'jszip';
 import { BaseValidator } from './baseValidator';
-import { ValidationError, ValidationOptions, ValidationResult } from './validationTypes';
-import { defaultFileAdapter, FileAdapter, getBasename, toUint8Array } from '../utils/io';
+import {
+  ValidationConfig,
+  ValidationError,
+  ValidationOptions,
+  ValidationResult,
+} from './validationTypes';
+import {
+  decodeText,
+  defaultFileAdapter,
+  FileAdapter,
+  getBasename,
+  toUint8Array,
+} from '../utils/io';
 import {
   closeSqliteDatabase,
   openSqliteDatabase,
@@ -13,6 +23,7 @@ import {
   SqliteOpenResult,
 } from '../utils/sqlite';
 import { parseXmlString } from '../utils/xml';
+import { getZipAdapter, ZipAdapter } from '../utils/zip';
 
 const SNAP_FILENAME_PATTERN = /(?:^|\.)(?:spb|sps|sub\.zip|sub)$/i;
 const SNAP_BACKUP_FILENAME_PATTERN = /(?:^|\.)(?:sub\.zip|sub)$/i;
@@ -45,7 +56,12 @@ export class SnapValidator extends BaseValidator {
    * Check if content is Snap format
    */
   // eslint-disable-next-line @typescript-eslint/require-await
-  static async identifyFormat(content: any, filename: string): Promise<boolean> {
+  static async identifyFormat(
+    content: any,
+    filename: string,
+    fileAdapter: FileAdapter = defaultFileAdapter,
+    zipAdapter?: ValidationConfig['zipAdapter']
+  ): Promise<boolean> {
     const name = filename.toLowerCase();
     if (SNAP_FILENAME_PATTERN.test(name)) {
       return true;
@@ -53,14 +69,17 @@ export class SnapValidator extends BaseValidator {
 
     // Try to parse as ZIP and check for Snap structure or embedded .sps backup
     try {
-      const zip = await JSZip.loadAsync(toUint8Array(content));
-      const entries = Object.values(zip.files).filter((entry) => !entry.dir);
-      return entries.some(
-        (entry) =>
-          entry.name.includes('settings') ||
-          entry.name.includes('.xml') ||
-          entry.name.toLowerCase().endsWith('.sps')
-      );
+      const zip = zipAdapter
+        ? await zipAdapter(content, fileAdapter)
+        : await getZipAdapter(content, fileAdapter);
+      return zip
+        .listFiles()
+        .some(
+          (entry) =>
+            entry.includes('settings') ||
+            entry.includes('.xml') ||
+            entry.toLowerCase().endsWith('.sps')
+        );
     } catch {
       return false;
     }
@@ -87,28 +106,27 @@ export class SnapValidator extends BaseValidator {
       return this.buildResult(filename, filesize, 'snap');
     }
 
-    let zip: JSZip | null = null;
+    let zip: ZipAdapter | null = null;
     let validZip = false;
 
     await this.add_check('zip', 'valid zip package', async () => {
       try {
-        zip = await JSZip.loadAsync(toUint8Array(content));
-        const entries = Object.values(zip.files);
-        validZip = entries.length > 0;
+        zip = await this._options.zipAdapter(toUint8Array(content), this._options.fileAdapter);
+        validZip = true;
       } catch (e: any) {
         this.err(`file is not a valid zip package: ${e.message}`, true);
       }
     });
 
-    const loadedZip = zip as JSZip | null;
+    const loadedZip = zip as ZipAdapter | null;
     if (!validZip || !loadedZip) {
       return this.buildResult(filename, filesize, 'snap');
     }
 
-    const fileEntries = Object.values(loadedZip.files).filter((entry) => !entry.dir);
-    const spsEntry = fileEntries.find((entry) => entry.name.toLowerCase().endsWith('.sps'));
+    const fileEntries = loadedZip.listFiles();
+    const spsEntry = fileEntries.find((entry) => entry.toLowerCase().endsWith('.sps'));
     if (spsEntry) {
-      await this.validateSubArchive(spsEntry);
+      await this.validateSubArchive(loadedZip, spsEntry);
       return this.buildResult(filename, filesize, 'snap');
     }
 
@@ -124,15 +142,15 @@ export class SnapValidator extends BaseValidator {
     return this.buildResult(filename, filesize, 'snap');
   }
 
-  private async validateSubArchive(entry: JSZip.JSZipObject): Promise<void> {
+  private async validateSubArchive(zip: ZipAdapter, entryPath: string): Promise<void> {
     await this.add_check('sub_archive', 'Snap backup contains .sps database', async () => {
       try {
-        const bytes = await entry.async('uint8array');
+        const bytes = await zip.readFile(entryPath);
         if (!this.isSQLiteBuffer(bytes)) {
           this.err('Snap .sps entry is not a valid SQLite database', true);
           return;
         }
-        await this.validateSqliteStructure(bytes, entry.name);
+        await this.validateSqliteStructure(bytes, entryPath);
       } catch (e: any) {
         if (e instanceof ValidationError) {
           throw e;
@@ -145,15 +163,14 @@ export class SnapValidator extends BaseValidator {
   /**
    * Validate Snap package structure
    */
-  private async validateSnapStructure(zip: JSZip, _filename: string): Promise<void> {
+  private async validateSnapStructure(zip: ZipAdapter, _filename: string): Promise<void> {
+    const entries = zip.listFiles();
+
     // Check for required files
     await this.add_check('required_files', 'required package files', async () => {
-      const entries = Object.values(zip.files);
-      const entryNames = entries.map((e) => e.name);
-
       // Look for common Snap files
-      const hasSettings = entryNames.some((n) => n.toLowerCase().includes('settings'));
-      const hasXml = entryNames.some((n) => n.toLowerCase().endsWith('.xml'));
+      const hasSettings = entries.some((n) => n.toLowerCase().includes('settings'));
+      const hasXml = entries.some((n) => n.toLowerCase().endsWith('.xml'));
 
       if (!hasSettings && !hasXml) {
         this.err('Snap package must contain settings.xml or similar configuration file');
@@ -165,18 +182,14 @@ export class SnapValidator extends BaseValidator {
     });
 
     // Try to parse and validate the main settings file
-    const settingsEntry = Object.values(zip.files).find(
-      (entry) => !entry.dir && entry.name.toLowerCase().includes('settings')
-    );
+    const settingsEntry = entries.find((entry) => entry.toLowerCase().includes('settings'));
 
     if (settingsEntry) {
-      await this.validateSettingsFile(settingsEntry);
+      await this.validateSettingsFile(zip, settingsEntry);
     }
 
     // Check for pages
-    const pageEntries = Object.values(zip.files).filter(
-      (entry) => !entry.dir && entry.name.toLowerCase().includes('page')
-    );
+    const pageEntries = entries.filter((entry) => entry.toLowerCase().includes('page'));
 
     await this.add_check('pages', 'pages in package', async () => {
       if (pageEntries.length === 0) {
@@ -187,12 +200,12 @@ export class SnapValidator extends BaseValidator {
     // Validate a sample of pages
     const samplePages = pageEntries.slice(0, 5); // Limit to first 5 pages
     for (let i = 0; i < samplePages.length; i++) {
-      await this.validatePageFile(samplePages[i], i);
+      await this.validatePageFile(zip, samplePages[i], i);
     }
 
     // Check for images
-    const imageEntries = Object.values(zip.files).filter(
-      (entry) => !entry.dir && entry.name.toLowerCase().match(/\.(png|jpg|jpeg|gif|bmp)$/i)
+    const imageEntries = entries.filter((entry) =>
+      entry.toLowerCase().match(/\.(png|jpg|jpeg|gif|bmp)$/i)
     );
 
     await this.add_check('images', 'image files', async () => {
@@ -202,8 +215,8 @@ export class SnapValidator extends BaseValidator {
     });
 
     // Check for audio files
-    const audioEntries = Object.values(zip.files).filter(
-      (entry) => !entry.dir && entry.name.toLowerCase().match(/\.(wav|mp3|m4a|ogg)$/i)
+    const audioEntries = entries.filter((entry) =>
+      entry.toLowerCase().match(/\.(wav|mp3|m4a|ogg)$/i)
     );
 
     await this.add_check('audio', 'audio files', async () => {
@@ -215,9 +228,8 @@ export class SnapValidator extends BaseValidator {
 
     // Check for unexpected files
     await this.add_check('unexpected_files', 'unexpected file types', async () => {
-      const entries = Object.values(zip.files).filter((entry) => !entry.dir);
       const unexpectedFiles = entries.filter((entry) => {
-        const name = entry.name.toLowerCase();
+        const name = entry.toLowerCase();
         // Skip common system files and directories
         if (name.startsWith('__macosx') || name.startsWith('.ds_store')) {
           return false;
@@ -227,7 +239,7 @@ export class SnapValidator extends BaseValidator {
       });
 
       if (unexpectedFiles.length > 0) {
-        const unexpectedNames = unexpectedFiles.map((f) => f.name).slice(0, 5);
+        const unexpectedNames = unexpectedFiles.slice(0, 5);
         this.warn(`Package contains unexpected file types: ${unexpectedNames.join(', ')}`);
       }
     });
@@ -321,10 +333,10 @@ export class SnapValidator extends BaseValidator {
   /**
    * Validate the main settings file
    */
-  private async validateSettingsFile(entry: JSZip.JSZipObject): Promise<void> {
+  private async validateSettingsFile(zip: ZipAdapter, entryPath: string): Promise<void> {
     await this.add_check('settings_format', 'settings file format', async () => {
       try {
-        const content = await entry.async('string');
+        const content = decodeText(await zip.readFile(entryPath));
         const xml = parseXmlString(content);
 
         // Check for expected root element
@@ -351,31 +363,31 @@ export class SnapValidator extends BaseValidator {
   /**
    * Validate a page file
    */
-  private async validatePageFile(entry: JSZip.JSZipObject, index: number): Promise<void> {
-    await this.add_check(`page[${index}]`, `page file ${index}: ${entry.name}`, async () => {
+  private async validatePageFile(zip: ZipAdapter, entryPath: string, index: number): Promise<void> {
+    await this.add_check(`page[${index}]`, `page file ${index}: ${entryPath}`, async () => {
       try {
-        const content = await entry.async('string');
+        const content = decodeText(await zip.readFile(entryPath));
         const xml = parseXmlString(content);
 
         const page = xml.page || xml.Page;
         if (!page) {
-          this.err(`Page file ${entry.name} does not contain a page element`);
+          this.err(`Page file ${entryPath} does not contain a page element`);
           return;
         }
 
         // Check page attributes
         const pageId = page.$?.id || page.$?.Id;
         if (!pageId) {
-          this.warn(`Page ${entry.name} is missing an id attribute`);
+          this.warn(`Page ${entryPath} is missing an id attribute`);
         }
 
         // Check for cells/buttons
         const cells = page.cells || page.Cells || page.button || page.Button;
         if (!cells || (Array.isArray(cells) && cells.length === 0)) {
-          this.warn(`Page ${entry.name} has no cells or buttons`);
+          this.warn(`Page ${entryPath} has no cells or buttons`);
         }
       } catch (e: any) {
-        this.err(`Failed to parse page file ${entry.name}: ${e.message}`);
+        this.err(`Failed to parse page file ${entryPath}: ${e.message}`);
       }
     });
   }

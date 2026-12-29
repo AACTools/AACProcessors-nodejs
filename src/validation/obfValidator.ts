@@ -3,7 +3,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 /* eslint-disable @typescript-eslint/restrict-template-expressions */
-import JSZip from 'jszip';
 import { BaseValidator } from './baseValidator';
 import { ValidationOptions, ValidationResult } from './validationTypes';
 import {
@@ -13,6 +12,7 @@ import {
   getBasename,
   toUint8Array,
 } from '../utils/io';
+import { ZipAdapter } from '../utils/zip';
 
 const OBF_FORMAT = 'open-board-0.1';
 const OBF_FORMAT_CURRENT_VERSION = 0.1;
@@ -131,20 +131,21 @@ export class ObfValidator extends BaseValidator {
       }
     });
 
-    let zip: JSZip | null = null;
+    let zip: ZipAdapter | null = null;
     let validZip = false;
 
     await this.add_check('zip', 'valid zip', async () => {
       try {
-        zip = await JSZip.loadAsync(content);
+        zip = await this._options.zipAdapter(toUint8Array(content), this._options.fileAdapter);
         validZip = true;
       } catch {
         this.err('file is not a valid zip package');
       }
     });
 
-    if (validZip && zip) {
-      await this.validateObzStructure(zip);
+    const loadedZip = zip as ZipAdapter | null;
+    if (validZip && loadedZip) {
+      await this.validateObzStructure(loadedZip);
     }
 
     return this.buildResult(filename, filesize, 'obz');
@@ -473,18 +474,18 @@ export class ObfValidator extends BaseValidator {
   /**
    * Validate OBZ structure
    */
-  private async validateObzStructure(zip: JSZip): Promise<void> {
+  private async validateObzStructure(zip: ZipAdapter): Promise<void> {
     let json: any = null;
 
     await this.add_check('manifest', 'manifest.json', async () => {
-      const manifestFile = zip.file('manifest.json');
-      if (!manifestFile) {
+      const entries = zip.listFiles();
+      if (!entries.includes('manifest.json')) {
         this.err('manifest.json is required in the zip package');
         return;
       }
 
       try {
-        const manifestStr = await manifestFile.async('string');
+        const manifestStr = decodeText(await zip.readFile('manifest.json'));
         json = JSON.parse(manifestStr);
       } catch {
         json = null;
@@ -503,7 +504,9 @@ export class ObfValidator extends BaseValidator {
   /**
    * Validate manifest structure
    */
-  private async validateManifest(manifest: any, zip: JSZip): Promise<void> {
+  private async validateManifest(manifest: any, zip: ZipAdapter): Promise<void> {
+    const entries = zip.listFiles();
+
     await this.add_check('manifest_format', 'manifest.json format version', async () => {
       if (!manifest.format) {
         this.err(`format attribute is required, set to ${OBF_FORMAT}`);
@@ -525,7 +528,7 @@ export class ObfValidator extends BaseValidator {
       if (!manifest.root) {
         this.err('root attribute is required');
       }
-      if (!zip.file(manifest.root)) {
+      if (!entries.includes(manifest.root)) {
         this.err('root attribute must reference a file in the package');
       }
     });
@@ -566,13 +569,12 @@ export class ObfValidator extends BaseValidator {
           `manifest_boards[${id}]`,
           `manifest.json path.boards.${id}`,
           async () => {
-            const bFile = zip.file(boardPath as string);
-            if (!bFile) {
+            if (!entries.includes(boardPath as string)) {
               this.err(`board path (${boardPath}) not found in the zip package`);
               return;
             }
             try {
-              const boardStr = await bFile.async('string');
+              const boardStr = decodeText(await zip.readFile(boardPath as string));
               const boardJson = JSON.parse(boardStr);
               if (!boardJson || boardJson.id !== id) {
                 const boardId = (boardJson && boardJson.id) || 'null';
@@ -595,7 +597,7 @@ export class ObfValidator extends BaseValidator {
           `manifest_images[${id}]`,
           `manifest.json path.images.${id}`,
           async () => {
-            if (!zip.file(imgPath as string)) {
+            if (!entries.includes(imgPath as string)) {
               this.err(`image path (${imgPath}) not found in the zip package`);
             }
           }
@@ -610,7 +612,7 @@ export class ObfValidator extends BaseValidator {
           `manifest_sounds[${id}]`,
           `manifest.json path.sounds.${id}`,
           async () => {
-            if (!zip.file(soundPath as string)) {
+            if (!entries.includes(soundPath as string)) {
               this.err(`sound path (${soundPath}) not found in the zip package`);
             }
           }

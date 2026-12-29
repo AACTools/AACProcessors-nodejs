@@ -2,9 +2,11 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import AdmZip from 'adm-zip';
-import { getZipAdapter } from '../../src/utils/zip';
-import { defaultFileAdapter } from '../../src/utils/io';
+import { getZipAdapter, type ZipAdapter } from '../../src/utils/zip';
+import { defaultFileAdapter, type FileAdapter, type ProcessorInput } from '../../src/utils/io';
 import { TouchChatProcessor } from '../../src/processors/touchchatProcessor';
+import { SnapValidator } from '../../src/validation/snapValidator';
+import { ObfValidator } from '../../src/validation/obfValidator';
 
 function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -92,5 +94,51 @@ describe('zip adapter (Node)', () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('uses the configured zipAdapter in SnapValidator', async () => {
+    const subZipFile = path.join(__dirname, '../assets/snap/example.sub.zip');
+    const content = fs.readFileSync(subZipFile);
+    let zipAdapterCalls = 0;
+    const zipAdapter = async (
+      input?: ProcessorInput,
+      fileAdapter?: FileAdapter
+    ): Promise<ZipAdapter> => {
+      zipAdapterCalls += 1;
+      return await getZipAdapter(input, fileAdapter);
+    };
+
+    const result = await new SnapValidator({ zipAdapter }).validate(
+      content,
+      'example.sub.zip',
+      content.length
+    );
+
+    expect(result.format).toBe('snap');
+    expect(result.valid).toBe(true);
+    expect(zipAdapterCalls).toBe(1);
+  });
+
+  it('uses the configured zipAdapter in ObfValidator', async () => {
+    const obzFile = path.join(__dirname, '../assets/obz/example.obz');
+    const content = fs.readFileSync(obzFile);
+    let zipAdapterCalls = 0;
+    const zipAdapter = async (
+      input?: ProcessorInput,
+      fileAdapter?: FileAdapter
+    ): Promise<ZipAdapter> => {
+      zipAdapterCalls += 1;
+      return await getZipAdapter(input, fileAdapter);
+    };
+
+    const result = await new ObfValidator({ zipAdapter }).validate(
+      content,
+      'example.obz',
+      content.length
+    );
+
+    expect(result.format).toBe('obz');
+    expect(result.valid).toBe(true);
+    expect(zipAdapterCalls).toBe(1);
   });
 });
