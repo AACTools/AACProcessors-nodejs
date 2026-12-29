@@ -5,14 +5,16 @@ import {
   AACButton,
 } from '../../core/treeStructure';
 import { dotNetTicksToDate } from '../../utils/dotnetTicks';
+import { defaultFileAdapter, extname, FileAdapter, ProcessorInput } from '../../utils/io';
 import {
-  defaultFileAdapter,
-  extname,
-  FileAdapter,
-  getNodeRequire,
-  ProcessorInput,
-} from '../../utils/io';
-import { requireBetterSqlite3 } from '../../utils/sqlite';
+  closeSqliteDatabase,
+  defaultSqliteAdapter,
+  openSqliteDatabase,
+  sqliteAll,
+  sqliteGet,
+  SqliteAdapter,
+  SqliteOpenResult,
+} from '../../utils/sqlite';
 
 // Minimal Snap helpers (stubs) to align with processors/<engine>/helpers pattern
 // NOTE: Snap files can store different types of image data in PageSetData:
@@ -105,33 +107,24 @@ export function getAllowedImageEntries(tree: AACTree): Set<string> {
 export async function openImage(
   dbOrFile: ProcessorInput,
   entryPath: string,
-  fileAdapter: FileAdapter = defaultFileAdapter
+  fileAdapter: FileAdapter = defaultFileAdapter,
+  sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
 ): Promise<Buffer | null> {
-  const { mkTempDir, join, writeBinaryToPath, removePath, dirname } = fileAdapter;
-  let dbPath: string;
-  let cleanupNeeded = false;
-
-  // Handle Buffer input by writing to temp file
-  if (Buffer.isBuffer(dbOrFile)) {
-    const tempDir = await mkTempDir(join(process.cwd(), 'snap-'));
-    dbPath = join(tempDir, 'temp.sps');
-    await writeBinaryToPath(dbPath, dbOrFile);
-    cleanupNeeded = true;
-  } else if (typeof dbOrFile === 'string') {
-    dbPath = dbOrFile;
-  } else {
-    return null;
-  }
-
-  const better_sqlite3 = getNodeRequire()('better-sqlite3');
-  let db = null;
+  let result: SqliteOpenResult | null = null;
   try {
-    db = new better_sqlite3.Database(dbPath, { readonly: true });
+    result = await openSqliteDatabase(dbOrFile, {
+      readonly: true,
+      fileAdapter,
+      sqliteAdapter,
+    });
+    const db = result.db;
 
     // Query PageSetData for the symbol
-    const row = db
-      .prepare('SELECT Id, Identifier, Data FROM PageSetData WHERE Identifier = ?')
-      .get(entryPath) as { Id: number; Identifier: string; Data: Buffer } | undefined;
+    const row = await sqliteGet<{ Id: number; Identifier: string; Data: Buffer }>(
+      db,
+      'SELECT Id, Identifier, Data FROM PageSetData WHERE Identifier = ?',
+      entryPath
+    );
 
     if (row && row.Data && row.Data.length > 0) {
       // Snap files can store different types of image data:
@@ -145,17 +138,8 @@ export async function openImage(
     console.warn(`[Snap helpers] Failed to open image ${entryPath}:`, error);
     return null;
   } finally {
-    if (db) {
-      db.close();
-    }
-    if (cleanupNeeded && dbPath) {
-      try {
-        await removePath(dbPath);
-        const dir = dirname(dbPath);
-        await removePath(dir);
-      } catch (_e) {
-        // Ignore cleanup errors
-      }
+    if (result) {
+      await closeSqliteDatabase(result);
     }
   }
 }
@@ -369,23 +353,36 @@ export function isSnapInstalled(packageNamePattern = 'TobiiDynavox'): boolean {
  */
 export async function readSnapUsage(
   pagesetPath: string,
-  fileAdapter: FileAdapter = defaultFileAdapter
+  fileAdapter: FileAdapter = defaultFileAdapter,
+  sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
 ): Promise<SnapUsageEntry[]> {
   const { pathExists } = fileAdapter;
   if (!(await pathExists(pagesetPath))) return [];
 
-  const Database = requireBetterSqlite3();
-  const db = new Database(pagesetPath, { readonly: true });
+  let result: SqliteOpenResult | null = null;
+  try {
+    result = await openSqliteDatabase(pagesetPath, {
+      readonly: true,
+      fileAdapter,
+      sqliteAdapter,
+    });
+    const db = result.db;
 
-  const tableCheck = db
-    .prepare(
+    const tableCheck = await sqliteAll<unknown>(
+      db,
       "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('ButtonUsage','Button')"
-    )
-    .all();
-  if (tableCheck.length < 2) return [];
+    );
+    if (tableCheck.length < 2) return [];
 
-  const rows = db
-    .prepare(
+    const rows = await sqliteAll<{
+      ButtonId?: string;
+      TickValue?: number | bigint;
+      Modeling?: number;
+      AccessMethod?: number;
+      Label?: string;
+      Message?: string;
+    }>(
+      db,
       `
       SELECT
         bu.ButtonUniqueId as ButtonId,
@@ -399,51 +396,48 @@ export async function readSnapUsage(
       WHERE bu.Timestamp IS NOT NULL
       ORDER BY bu.Timestamp ASC
     `
-    )
-    .all() as Array<{
-    ButtonId?: string;
-    TickValue?: number | bigint;
-    Modeling?: number;
-    AccessMethod?: number;
-    Label?: string;
-    Message?: string;
-  }>;
+    );
 
-  const events = new Map<string, SnapUsageEntry>();
+    const events = new Map<string, SnapUsageEntry>();
 
-  for (const row of rows) {
-    const buttonId: string = row.ButtonId ?? 'unknown';
-    const label = row.Label ?? undefined;
-    const message = row.Message ?? undefined;
-    const content = message || label || '';
+    for (const row of rows) {
+      const buttonId: string = row.ButtonId ?? 'unknown';
+      const label = row.Label ?? undefined;
+      const message = row.Message ?? undefined;
+      const content = message || label || '';
 
-    const entry =
-      events.get(buttonId) ??
-      ({
-        id: `snap:${buttonId}`,
-        content,
-        occurrences: [],
-        platform: {
-          label,
-          message,
-          buttonId,
-        },
-      } as SnapUsageEntry);
+      const entry =
+        events.get(buttonId) ??
+        ({
+          id: `snap:${buttonId}`,
+          content,
+          occurrences: [],
+          platform: {
+            label,
+            message,
+            buttonId,
+          },
+        } as SnapUsageEntry);
 
-    entry.occurrences.push({
-      timestamp: dotNetTicksToDate(BigInt(row.TickValue ?? 0)),
-      modeling: row.Modeling === 1,
-      accessMethod: row.AccessMethod ?? null,
-      type: 'button',
-      buttonId: row.ButtonId,
-      intent: AACSemanticIntent.SPEAK_TEXT,
-      category: AACSemanticCategory.COMMUNICATION,
-    });
+      entry.occurrences.push({
+        timestamp: dotNetTicksToDate(BigInt(row.TickValue ?? 0)),
+        modeling: row.Modeling === 1,
+        accessMethod: row.AccessMethod ?? null,
+        type: 'button',
+        buttonId: row.ButtonId,
+        intent: AACSemanticIntent.SPEAK_TEXT,
+        category: AACSemanticCategory.COMMUNICATION,
+      });
 
-    events.set(buttonId, entry);
+      events.set(buttonId, entry);
+    }
+
+    return Array.from(events.values());
+  } finally {
+    if (result) {
+      await closeSqliteDatabase(result);
+    }
   }
-
-  return Array.from(events.values());
 }
 
 /**
@@ -451,11 +445,15 @@ export async function readSnapUsage(
  */
 export async function readSnapUsageForUser(
   userId?: string,
-  packageNamePattern = 'TobiiDynavox'
+  packageNamePattern = 'TobiiDynavox',
+  fileAdapter: FileAdapter = defaultFileAdapter,
+  sqliteAdapter: SqliteAdapter = defaultSqliteAdapter
 ): Promise<SnapUsageEntry[]> {
-  const allUsers = await findSnapUsers(packageNamePattern);
+  const allUsers = await findSnapUsers(packageNamePattern, fileAdapter);
   const users = allUsers.filter((u) => !userId || u.userId === userId);
   const pagesets = users.flatMap((u) => u.vocabPaths);
-  const usage = await Promise.all(pagesets.map(async (p) => await readSnapUsage(p)));
+  const usage = await Promise.all(
+    pagesets.map(async (p) => await readSnapUsage(p, fileAdapter, sqliteAdapter))
+  );
   return usage.flat();
 }

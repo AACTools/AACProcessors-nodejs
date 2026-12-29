@@ -2,18 +2,28 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 import JSZip from 'jszip';
 import { BaseValidator } from './baseValidator';
-import { ValidationResult } from './validationTypes';
+import { ValidationError, ValidationOptions, ValidationResult } from './validationTypes';
 import { defaultFileAdapter, FileAdapter, getBasename, toUint8Array } from '../utils/io';
-import { openSqliteDatabase } from '../utils/sqlite';
+import {
+  closeSqliteDatabase,
+  openSqliteDatabase,
+  sqliteAll,
+  sqliteGet,
+  SqliteAdapter,
+  SqliteOpenResult,
+} from '../utils/sqlite';
 import { parseXmlString } from '../utils/xml';
+
+const SNAP_FILENAME_PATTERN = /(?:^|\.)(?:spb|sps|sub\.zip|sub)$/i;
+const SNAP_BACKUP_FILENAME_PATTERN = /(?:^|\.)(?:sub\.zip|sub)$/i;
 
 /**
  * Validator for Snap files (.spb, .sps)
  * Snap files are zipped packages containing XML configuration
  */
 export class SnapValidator extends BaseValidator {
-  constructor() {
-    super();
+  constructor(options?: ValidationOptions) {
+    super(options);
   }
 
   /**
@@ -21,10 +31,11 @@ export class SnapValidator extends BaseValidator {
    */
   static async validateFile(
     filePath: string,
-    fileAdapter?: FileAdapter
+    fileAdapter?: FileAdapter,
+    sqliteAdapter?: SqliteAdapter
   ): Promise<ValidationResult> {
     const { readBinaryFromInput, getFileSize } = fileAdapter ?? defaultFileAdapter;
-    const validator = new SnapValidator();
+    const validator = new SnapValidator({ fileAdapter, sqliteAdapter });
     const content = await readBinaryFromInput(filePath);
     const size = await getFileSize(filePath);
     return validator.validate(content, getBasename(filePath), size);
@@ -36,16 +47,19 @@ export class SnapValidator extends BaseValidator {
   // eslint-disable-next-line @typescript-eslint/require-await
   static async identifyFormat(content: any, filename: string): Promise<boolean> {
     const name = filename.toLowerCase();
-    if (name.endsWith('.spb') || name.endsWith('.sps')) {
+    if (SNAP_FILENAME_PATTERN.test(name)) {
       return true;
     }
 
-    // Try to parse as ZIP and check for Snap structure
+    // Try to parse as ZIP and check for Snap structure or embedded .sps backup
     try {
       const zip = await JSZip.loadAsync(toUint8Array(content));
       const entries = Object.values(zip.files).filter((entry) => !entry.dir);
       return entries.some(
-        (entry) => entry.name.includes('settings') || entry.name.includes('.xml')
+        (entry) =>
+          entry.name.includes('settings') ||
+          entry.name.includes('.xml') ||
+          entry.name.toLowerCase().endsWith('.sps')
       );
     } catch {
       return false;
@@ -63,8 +77,8 @@ export class SnapValidator extends BaseValidator {
     this.reset();
 
     await this.add_check('filename', 'file extension', async () => {
-      if (!filename.match(/\.(spb|sps)$/)) {
-        this.warn('filename should end with .spb or .sps');
+      if (!SNAP_FILENAME_PATTERN.test(filename)) {
+        this.warn('filename should end with .spb, .sps, .sub, or .sub.zip');
       }
     });
 
@@ -86,13 +100,46 @@ export class SnapValidator extends BaseValidator {
       }
     });
 
-    if (!validZip || !zip) {
+    const loadedZip = zip as JSZip | null;
+    if (!validZip || !loadedZip) {
       return this.buildResult(filename, filesize, 'snap');
     }
 
-    await this.validateSnapStructure(zip, filename);
+    const fileEntries = Object.values(loadedZip.files).filter((entry) => !entry.dir);
+    const spsEntry = fileEntries.find((entry) => entry.name.toLowerCase().endsWith('.sps'));
+    if (spsEntry) {
+      await this.validateSubArchive(spsEntry);
+      return this.buildResult(filename, filesize, 'snap');
+    }
+
+    if (SNAP_BACKUP_FILENAME_PATTERN.test(filename)) {
+      await this.add_check('sub_archive', 'Snap backup contains .sps database', async () => {
+        this.err('Snap backup archive must contain a .sps database', true);
+      });
+      return this.buildResult(filename, filesize, 'snap');
+    }
+
+    await this.validateSnapStructure(loadedZip, filename);
 
     return this.buildResult(filename, filesize, 'snap');
+  }
+
+  private async validateSubArchive(entry: JSZip.JSZipObject): Promise<void> {
+    await this.add_check('sub_archive', 'Snap backup contains .sps database', async () => {
+      try {
+        const bytes = await entry.async('uint8array');
+        if (!this.isSQLiteBuffer(bytes)) {
+          this.err('Snap .sps entry is not a valid SQLite database', true);
+          return;
+        }
+        await this.validateSqliteStructure(bytes, entry.name);
+      } catch (e: any) {
+        if (e instanceof ValidationError) {
+          throw e;
+        }
+        this.err(`Failed to read .sps entry from Snap backup: ${e.message}`, true);
+      }
+    });
   }
 
   /**
@@ -205,18 +252,19 @@ export class SnapValidator extends BaseValidator {
     _filename: string
   ): Promise<void> {
     await this.add_check('sqlite', 'valid SQLite database', async () => {
-      let cleanup: (() => Promise<void>) | undefined;
+      let result: SqliteOpenResult | null = null;
       try {
-        const result = await openSqliteDatabase(content, {
+        result = await openSqliteDatabase(content, {
           readonly: true,
           fileAdapter: this._options.fileAdapter,
+          sqliteAdapter: this._options.sqliteAdapter,
         });
         const db = result.db;
-        cleanup = result.cleanup;
 
-        const tableRows = db
-          .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-          .all() as Array<{ name: string }>;
+        const tableRows = await sqliteAll<{ name: string }>(
+          db,
+          "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        );
         const tables = new Set(tableRows.map((row) => row.name));
 
         const requiredTables = [
@@ -231,7 +279,7 @@ export class SnapValidator extends BaseValidator {
           this.err(`Missing required Snap tables: ${missingTables.join(', ')}`);
         }
 
-        const pageColumns = db.prepare('PRAGMA table_info(Page)').all() as Array<{ name: string }>;
+        const pageColumns = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(Page)');
         const pageColumnNames = new Set(pageColumns.map((c) => c.name));
         if (!pageColumnNames.has('UniqueId')) {
           this.err('Page table missing UniqueId column');
@@ -240,23 +288,22 @@ export class SnapValidator extends BaseValidator {
           this.err('Page table missing Name/Title columns');
         }
 
-        const buttonColumns = db.prepare('PRAGMA table_info(Button)').all() as Array<{
-          name: string;
-        }>;
+        const buttonColumns = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(Button)');
         const buttonColumnNames = new Set(buttonColumns.map((c) => c.name));
         if (!buttonColumnNames.has('Label') && !buttonColumnNames.has('Message')) {
           this.err('Button table missing Label/Message columns');
         }
 
-        const pageCount = db.prepare('SELECT COUNT(*) as c FROM Page').get() as { c: number };
+        const pageCount = await sqliteGet<{ c: number }>(db, 'SELECT COUNT(*) as c FROM Page');
         if (!pageCount || pageCount.c === 0) {
           this.warn('Snap database has no pages');
         }
 
         if (tables.has('PageSetData')) {
-          const dataCount = db.prepare('SELECT COUNT(*) as c FROM PageSetData').get() as {
-            c: number;
-          };
+          const dataCount = await sqliteGet<{ c: number }>(
+            db,
+            'SELECT COUNT(*) as c FROM PageSetData'
+          );
           if (!dataCount || dataCount.c === 0) {
             this.warn('Snap database has no PageSetData assets (images/audio may be missing)');
           }
@@ -264,8 +311,8 @@ export class SnapValidator extends BaseValidator {
       } catch (e: any) {
         this.err(`file is not a valid SQLite database: ${e.message}`, true);
       } finally {
-        if (cleanup) {
-          await cleanup();
+        if (result) {
+          await closeSqliteDatabase(result);
         }
       }
     });

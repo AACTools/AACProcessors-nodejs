@@ -20,6 +20,34 @@ export * from './core/baseProcessor';
 export * from './core/stringCasing';
 
 // ===================================================================
+// ADAPTERS
+// ===================================================================
+export {
+  configureSqlJs,
+  defaultSqliteAdapter,
+  openSqliteDatabase,
+  closeSqliteDatabase,
+  withSqliteTransaction,
+  sqliteAll,
+  sqliteGet,
+  sqliteRun,
+  sqliteExec,
+  type SqliteAdapter,
+  type SqliteAdapterOpenOptions,
+  type SqliteDatabaseAdapter,
+  type SqliteStatementAdapter,
+  type SqliteOpenOptions,
+  type SqliteOpenResult,
+  type SqliteMaybePromise,
+} from './utils/sqlite';
+export {
+  defaultFileAdapter,
+  type FileAdapter,
+  type ProcessorInput,
+  type BinaryOutput,
+} from './utils/io';
+
+// ===================================================================
 // BROWSER-SAFE PROCESSORS
 // ===================================================================
 export { DotProcessor } from './processors/dotProcessor';
@@ -49,7 +77,6 @@ import { TouchChatProcessor } from './processors/touchchatProcessor';
 import { ApplePanelsProcessor } from './processors/applePanelsProcessor';
 import { AstericsGridProcessor } from './processors/astericsGridProcessor';
 import { GotalkNowProcessor } from './processors/gotalkNowProcessor';
-export { configureSqlJs } from './utils/sqlite';
 
 /**
  * Factory function to get the appropriate processor for a file extension
@@ -64,6 +91,12 @@ export function getProcessor(
   const extension = filePathOrExtension.includes('.')
     ? filePathOrExtension.substring(filePathOrExtension.lastIndexOf('.'))
     : filePathOrExtension;
+
+  // Snap pageset backups use a .sub or compound .sub.zip extension.
+  // Accept both path/filename input and extension-only input with or without a leading dot.
+  if (/(?:^|\.)(?:sub\.zip|sub)$/i.test(filePathOrExtension)) {
+    return new SnapProcessor(null, options);
+  }
 
   // GoTalk NOW share exports keep their book suffix before the archive
   // extension (e.g. "MyBook.gotalk-book.zip"), so match on the name, not the
@@ -84,7 +117,7 @@ export function getProcessor(
       return new GridsetProcessor(options);
     case '.spb':
     case '.sps':
-      return new SnapProcessor(options);
+      return new SnapProcessor(null, options);
     case '.ce':
       return new TouchChatProcessor(options);
     case '.plist':
@@ -111,6 +144,8 @@ export function getSupportedExtensions(): string[] {
     '.gridset',
     '.spb',
     '.sps',
+    '.sub.zip',
+    '.sub',
     '.ce',
     '.plist',
     '.grd',
@@ -121,7 +156,7 @@ export function getSupportedExtensions(): string[] {
 
 /**
  * Check if a file extension is supported
- * @param extension - File extension to check
+ * @param extension - File extension to check, including the leading dot (e.g. '.sub.zip')
  * @returns True if the extension is supported
  */
 export function isExtensionSupported(extension: string): boolean {

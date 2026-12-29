@@ -60,6 +60,18 @@ export class OblUtil {
       for (const event of session.events) {
         let content = '';
         const evtAny = event as any;
+        const recordedActions =
+          Array.isArray(evtAny.actions) && evtAny.actions.length > 0 ? evtAny.actions : undefined;
+        const actions =
+          recordedActions ??
+          (evtAny.destination_board_id
+            ? [
+                {
+                  action: evtAny.action,
+                  destination_board_id: evtAny.destination_board_id,
+                },
+              ]
+            : undefined);
         const occurrence: HistoryOccurrence = {
           timestamp: new Date(event.timestamp),
           modeling: event.modeling,
@@ -73,7 +85,7 @@ export class OblUtil {
           spoken: evtAny.spoken,
           vocalization: evtAny.vocalization,
           imageUrl: evtAny.image_url,
-          actions: evtAny.actions,
+          actions,
         };
 
         if (event.type === 'button') {
@@ -138,7 +150,12 @@ export class OblUtil {
         } else if (intent === (AACSemanticIntent.GO_BACK as string)) {
           oblType = 'action';
           actionStr = ':back';
-        } else if (intent === (AACSemanticIntent.DELETE_CHARACTER as string)) {
+        } else if (
+          intent === (AACSemanticIntent.DELETE_CHARACTER as string) ||
+          intent === (AACSemanticIntent.DELETE_WORD as string)
+        ) {
+          // Both deleting a single character and deleting the last word are
+          // the OBL :backspace action (remove the last sentence-box entry).
           oblType = 'action';
           actionStr = ':backspace';
         } else if (
@@ -174,10 +191,14 @@ export class OblUtil {
             text: entry.content,
           } as OblUtteranceEvent);
         } else if (oblType === 'action') {
+          const actionName = actionStr || entry.content;
+          const actionDestination = occ.actions?.find(
+            (a) => a?.destination_board_id && (!a.action || a.action === actionName)
+          )?.destination_board_id;
           events.push({
             ...common,
-            action: actionStr || entry.content,
-            destination_board_id: occ.boardId || undefined,
+            action: actionName,
+            destination_board_id: actionDestination || occ.boardId || undefined,
             text: intent === (AACSemanticIntent.SPEAK_TEXT as string) ? entry.content : undefined,
           } as OblActionEvent);
         } else if (oblType === 'note') {

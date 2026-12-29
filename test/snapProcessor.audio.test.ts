@@ -73,34 +73,22 @@ describe('SnapProcessor Audio Support', () => {
 
     const processor = new SnapProcessor();
 
-    // This should work with any page that has buttons
-    try {
-      // Try to find a page with buttons
-      const tree: AACTree = await processor.loadIntoTree(exampleSPSFile);
-      const pages: AACPage[] = Object.values(tree.pages);
+    const tree: AACTree = await processor.loadIntoTree(exampleSPSFile);
+    const pages: AACPage[] = Object.values(tree.pages);
+    const pageWithButtons = pages.find((page) => page.buttons.length > 0);
+    expect(pageWithButtons).toBeDefined();
+    if (!pageWithButtons) return;
 
-      if (pages.length > 0) {
-        const pageWithButtons = pages.find((page) => page.buttons.length > 0);
-        if (pageWithButtons) {
-          const buttons = (processor as any).extractButtonsForAudio(
-            exampleSPSFile,
-            pageWithButtons.id
-          );
-          expect(Array.isArray(buttons)).toBe(true);
+    const buttons = await processor.extractButtonsForAudio(exampleSPSFile, pageWithButtons.id);
+    expect(Array.isArray(buttons)).toBe(true);
+    expect(buttons.length).toBeGreaterThan(0);
 
-          if (buttons.length > 0) {
-            const firstButton = buttons[0];
-            expect(firstButton).toHaveProperty('id');
-            expect(firstButton).toHaveProperty('label');
-            expect(firstButton).toHaveProperty('message');
-            expect(firstButton).toHaveProperty('hasAudio');
-            expect(typeof firstButton.hasAudio).toBe('boolean');
-          }
-        }
-      }
-    } catch (error: any) {
-      console.log('Could not test button extraction:', error.message);
-    }
+    const firstButton = buttons[0];
+    expect(firstButton).toHaveProperty('id');
+    expect(firstButton).toHaveProperty('label');
+    expect(firstButton).toHaveProperty('message');
+    expect(firstButton).toHaveProperty('hasAudio');
+    expect(typeof firstButton.hasAudio).toBe('boolean');
   });
 
   it('should add audio to buttons', async () => {

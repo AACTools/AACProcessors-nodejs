@@ -5,7 +5,7 @@
 /* eslint-disable @typescript-eslint/restrict-template-expressions */
 import JSZip from 'jszip';
 import { BaseValidator } from './baseValidator';
-import { ValidationResult } from './validationTypes';
+import { ValidationOptions, ValidationResult } from './validationTypes';
 import {
   decodeText,
   defaultFileAdapter,
@@ -21,8 +21,8 @@ const OBF_FORMAT_CURRENT_VERSION = 0.1;
  * Validator for Open Board Format (OBF/OBZ) files
  */
 export class ObfValidator extends BaseValidator {
-  constructor() {
-    super();
+  constructor(options?: ValidationOptions) {
+    super(options);
   }
 
   /**

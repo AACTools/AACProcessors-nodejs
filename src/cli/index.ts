@@ -44,6 +44,11 @@ async function detectFormat(filePath: string): Promise<string> {
     return 'gotalknow';
   }
 
+  // Snap pageset backups use a .sub or compound .sub.zip extension.
+  if (/\.(?:sub\.zip|sub)$/i.test(filePath)) {
+    return 'snap';
+  }
+
   // Bare .zip: sniff the archive for GoTalk NOW plists (root or nested
   // <BookName>.gotalk-book/ folder). Other zip-based formats (.obz, .spb,
   // .gridset) always arrive with their own extension.

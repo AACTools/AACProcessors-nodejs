@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 import { BaseValidator } from './baseValidator';
-import { ValidationResult } from './validationTypes';
+import { ValidationOptions, ValidationResult } from './validationTypes';
 import {
   decodeText,
   defaultFileAdapter,
@@ -11,7 +11,14 @@ import {
   type ProcessorInput,
   toUint8Array,
 } from '../utils/io';
-import { openSqliteDatabase } from '../utils/sqlite';
+import {
+  closeSqliteDatabase,
+  openSqliteDatabase,
+  sqliteAll,
+  sqliteGet,
+  SqliteAdapter,
+  SqliteOpenResult,
+} from '../utils/sqlite';
 import { parseXmlString } from '../utils/xml';
 import { getZipAdapter, ZipAdapter } from '../utils/zip';
 
@@ -21,8 +28,8 @@ import { getZipAdapter, ZipAdapter } from '../utils/zip';
  * Some legacy exports may be XML, so we support both formats.
  */
 export class TouchChatValidator extends BaseValidator {
-  constructor() {
-    super();
+  constructor(options?: ValidationOptions) {
+    super(options);
   }
 
   /**
@@ -30,10 +37,11 @@ export class TouchChatValidator extends BaseValidator {
    */
   static async validateFile(
     filePath: string,
-    fileAdapter?: FileAdapter
+    fileAdapter?: FileAdapter,
+    sqliteAdapter?: SqliteAdapter
   ): Promise<ValidationResult> {
     const { readBinaryFromInput, getFileSize } = fileAdapter ?? defaultFileAdapter;
-    const validator = new TouchChatValidator();
+    const validator = new TouchChatValidator({ fileAdapter, sqliteAdapter });
     const content = await readBinaryFromInput(filePath);
     const size = await getFileSize(filePath);
     return validator.validate(content, getBasename(filePath), size);
@@ -46,7 +54,7 @@ export class TouchChatValidator extends BaseValidator {
     content: any,
     filename: string,
     fileAdapter: FileAdapter = defaultFileAdapter,
-    zipAdapter?: (input: ProcessorInput) => Promise<ZipAdapter>
+    zipAdapter?: (input?: ProcessorInput, fileAdapter?: FileAdapter) => Promise<ZipAdapter>
   ): Promise<boolean> {
     const name = filename.toLowerCase();
     if (name.endsWith('.ce')) {
@@ -56,7 +64,7 @@ export class TouchChatValidator extends BaseValidator {
     // Try to parse as ZIP and check for .c4v database
     try {
       const zip = zipAdapter
-        ? await zipAdapter(content)
+        ? await zipAdapter(content, fileAdapter)
         : await getZipAdapter(content, fileAdapter);
       const entries = zip.listFiles();
       if (entries.some((entry) => entry.toLowerCase().endsWith('.c4v'))) {
@@ -319,13 +327,13 @@ export class TouchChatValidator extends BaseValidator {
   private async tryValidateZipSqlite(
     content: Buffer | Uint8Array,
     fileAdapter: FileAdapter = defaultFileAdapter,
-    zipAdapter?: (input: ProcessorInput) => Promise<ZipAdapter>
+    zipAdapter?: (input?: ProcessorInput, fileAdapter?: FileAdapter) => Promise<ZipAdapter>
   ): Promise<boolean> {
     let usedZip = false;
     await this.add_check('zip', 'TouchChat ZIP package', async () => {
       try {
         const zip = zipAdapter
-          ? await zipAdapter(content)
+          ? await zipAdapter(content, fileAdapter)
           : await getZipAdapter(content, fileAdapter);
         const entries = zip.listFiles();
         const vocabEntry = entries.find((name) => name.toLowerCase().endsWith('.c4v'));
@@ -349,18 +357,19 @@ export class TouchChatValidator extends BaseValidator {
 
   private async validateSqliteStructure(content: Buffer | Uint8Array): Promise<void> {
     await this.add_check('sqlite', 'valid TouchChat SQLite database', async () => {
-      let cleanup: (() => Promise<void>) | undefined;
+      let result: SqliteOpenResult | null = null;
       try {
-        const result = await openSqliteDatabase(content, {
+        result = await openSqliteDatabase(content, {
           readonly: true,
           fileAdapter: this._options.fileAdapter,
+          sqliteAdapter: this._options.sqliteAdapter,
         });
         const db = result.db;
-        cleanup = result.cleanup;
 
-        const tableRows = db
-          .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-          .all() as Array<{ name: string }>;
+        const tableRows = await sqliteAll<{ name: string }>(
+          db,
+          "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        );
         const tables = new Set(tableRows.map((row) => row.name));
 
         const requiredTables = [
@@ -376,45 +385,33 @@ export class TouchChatValidator extends BaseValidator {
           this.err(`Missing required TouchChat tables: ${missingTables.join(', ')}`);
         }
 
-        const resourcesCols = new Set(
-          db
-            .prepare('PRAGMA table_info(resources)')
-            .all()
-            .map((row: any) => row.name)
-        );
+        const resourcesRows = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(resources)');
+        const resourcesCols = new Set(resourcesRows.map((row) => row.name));
         if (!resourcesCols.has('id') || !resourcesCols.has('name')) {
           this.err('resources table missing id/name columns');
         }
 
-        const pagesCols = new Set(
-          db
-            .prepare('PRAGMA table_info(pages)')
-            .all()
-            .map((row: any) => row.name)
-        );
+        const pagesRows = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(pages)');
+        const pagesCols = new Set(pagesRows.map((row) => row.name));
         if (!pagesCols.has('id') || !pagesCols.has('resource_id')) {
           this.err('pages table missing id/resource_id columns');
         }
 
-        const buttonsCols = new Set(
-          db
-            .prepare('PRAGMA table_info(buttons)')
-            .all()
-            .map((row: any) => row.name)
-        );
+        const buttonsRows = await sqliteAll<{ name: string }>(db, 'PRAGMA table_info(buttons)');
+        const buttonsCols = new Set(buttonsRows.map((row) => row.name));
         if (!buttonsCols.has('id') || !buttonsCols.has('resource_id')) {
           this.err('buttons table missing id/resource_id columns');
         }
 
-        const pageCount = db.prepare('SELECT COUNT(*) as c FROM pages').get() as { c: number };
+        const pageCount = await sqliteGet<{ c: number }>(db, 'SELECT COUNT(*) as c FROM pages');
         if (!pageCount || pageCount.c === 0) {
           this.warn('TouchChat database has no pages');
         }
       } catch (e: any) {
         this.err(`TouchChat database validation failed: ${e.message}`, true);
       } finally {
-        if (cleanup) {
-          await cleanup();
+        if (result) {
+          await closeSqliteDatabase(result);
         }
       }
     });

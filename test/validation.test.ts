@@ -231,6 +231,27 @@ describe('Validation System', () => {
       // Should fail with zip error
       expect(result.valid).toBe(false);
     });
+
+    it('routes .sub and .sub.zip files to SnapValidator', () => {
+      expect(Validation.getValidatorForFile('example.sub.zip')).toBeInstanceOf(SnapValidator);
+      expect(Validation.getValidatorForFile('example.sub')).toBeInstanceOf(SnapValidator);
+      expect(Validation.getValidatorForFile('.sub.zip')).toBeInstanceOf(SnapValidator);
+      expect(Validation.getValidatorForFile('sub.zip')).toBeInstanceOf(SnapValidator);
+      expect(Validation.getValidatorForFormat('sub.zip')).toBeInstanceOf(SnapValidator);
+      expect(Validation.getValidatorForFormat('.sub')).toBeInstanceOf(SnapValidator);
+    });
+
+    it('validates .sub.zip archives via the embedded .sps database', async () => {
+      const subZipPath = path.join(__dirname, 'assets/snap/example.sub.zip');
+      const result = await SnapValidator.validateFile(subZipPath);
+
+      expect(result.format).toBe('snap');
+      expect(result.valid).toBe(true);
+      expect(result.errors).toBe(0);
+      expect(result.results.some((check) => check.type === 'sub_archive' && check.valid)).toBe(
+        true
+      );
+    });
   });
 
   describe('TouchChatValidator', () => {

@@ -5,6 +5,8 @@
  */
 
 import { ScanningConfig } from '../../../types/aac';
+import type { FileAdapter } from '../../../utils/io';
+import type { SqliteAdapter } from '../../../utils/sqlite';
 
 // import { AACTree } from '../../../types/aac';
 
@@ -170,6 +172,16 @@ export interface MetricsOptions {
    * Only used when useSmartGrammar is true.
    */
   tdsnapLexiconPath?: string;
+
+  /**
+   * Optional file adapter used when reading lexicon databases
+   */
+  fileAdapter?: FileAdapter;
+
+  /**
+   * Optional SQLite adapter used when reading lexicon databases
+   */
+  sqliteAdapter?: SqliteAdapter;
 
   /**
    * Path to a Grid 3 verbs.zip for verb conjugation lookups
