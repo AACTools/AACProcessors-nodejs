@@ -112,7 +112,7 @@ export class SnapValidator extends BaseValidator {
     await this.add_check('zip', 'valid zip package', async () => {
       try {
         zip = await this._options.zipAdapter(toUint8Array(content), this._options.fileAdapter);
-        validZip = true;
+        validZip = zip.listFiles().length > 0;
       } catch (e: any) {
         this.err(`file is not a valid zip package: ${e.message}`, true);
       }
